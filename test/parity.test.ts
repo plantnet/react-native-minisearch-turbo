@@ -187,6 +187,76 @@ describe('search parity with MiniSearch', () => {
   });
 });
 
+describe('typos over a dense vocabulary', () => {
+  // Branches of every size share prefixes, and the last terms close a branch: the skips of the
+  // edit-distance search land on all the edges of the term list
+  const syllables = [
+    'ba',
+    'be',
+    'bi',
+    'ca',
+    'ce',
+    'ra',
+    're',
+    'ri',
+    'za',
+    'zy',
+  ];
+  const words: string[] = [];
+  for (const first of syllables) {
+    for (const second of syllables) {
+      words.push(first + second);
+      for (const third of syllables.slice(
+        0,
+        (first.charCodeAt(1) + second.length) % 7
+      )) {
+        words.push(first + second + third);
+      }
+    }
+  }
+  const documents = words.map((word, id) => ({
+    id,
+    text: `${word} ${words[(id * 7) % words.length]}`,
+  }));
+  const options = { fields: ['text'] };
+  const queries = [
+    'baba',
+    'bacera',
+    'zyzy',
+    'zyzyzy',
+    'rire',
+    'cecece',
+    'bebi',
+    'riza',
+    'abab',
+    'zzzz',
+  ];
+  const searches = queries.flatMap((query) =>
+    [1, 2, 3].map((fuzzy) => ({ query, options: { fuzzy } }))
+  );
+  const js = new MiniSearchJs(options);
+  js.addAll(documents);
+  const outputs = runNative(options, [
+    { op: 'addAll', documents },
+    ...searches.map(({ query, options: searchOptions }) => ({
+      op: 'search',
+      query,
+      options: searchOptions,
+    })),
+  ]);
+
+  searches.forEach(({ query, options: searchOptions }, index) => {
+    test(`${query} ${JSON.stringify(searchOptions)}`, () => {
+      const output = outputs[index + 1]!;
+      expect(output.error).toBeUndefined();
+      expectSameResults(
+        output.value as NativeResult[],
+        js.search(query, searchOptions) as JsResult[]
+      );
+    });
+  });
+});
+
 describe('native filters and limit', () => {
   const js = new MiniSearchJs(OPTIONS);
   js.addAll(DOCUMENTS);

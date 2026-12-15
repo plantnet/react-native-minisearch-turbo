@@ -87,6 +87,11 @@ struct IndexData {
   size_t lowerBound(std::string_view text) const;
   /** The terms starting with `prefix`, as [first, last) */
   std::pair<size_t, size_t> prefixRange(std::string_view prefix) const;
+  /**
+   * The first term after `from` that does not start with `prefix`, the term at `from` starting with it.
+   * Galloping from `from`: cheap when the range is short, as when a search skips a branch of the terms
+   */
+  size_t endOfPrefix(size_t from, std::string_view prefix) const;
   /** Index of `text` in the terms, or -1 */
   int64_t findTerm(std::string_view text) const;
 

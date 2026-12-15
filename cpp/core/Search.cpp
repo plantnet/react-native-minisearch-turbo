@@ -472,7 +472,7 @@ std::vector<std::pair<size_t, uint32_t>> fuzzyTerms(const IndexData& data, std::
       const size_t prefixUnits = prunedAt > 0 ? prunedAt : maxLength + 1;
       validRows = prefixUnits - 1;
       const std::string_view prefix = term.substr(0, unicode::utf8PrefixBytes(term, prefixUnits));
-      index = std::max(index + 1, data.prefixRange(prefix).second);
+      index = data.endOfPrefix(index, prefix);
       continue;
     }
     validRows = row;

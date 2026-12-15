@@ -1,6 +1,6 @@
 {
   "name": "react-native-minisearch-turbo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Native MiniSearch-compatible full-text search for React Native (C++ Turbo Module)",
   "main": "./lib/module/index.js",
   "types": "./lib/typescript/src/index.d.ts",

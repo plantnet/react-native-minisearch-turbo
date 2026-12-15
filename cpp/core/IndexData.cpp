@@ -87,6 +87,29 @@ std::pair<size_t, size_t> IndexData::prefixRange(std::string_view prefix) const 
   return {first, low};
 }
 
+size_t IndexData::endOfPrefix(size_t from, std::string_view prefix) const {
+  const size_t count = termCount();
+  const auto startsWithPrefix = [&](size_t index) { return term(index).substr(0, prefix.size()) == prefix; };
+  // Doubling steps find a term past the range, then a binary search the first one
+  size_t inside = from;
+  size_t step = 1;
+  while (inside + step < count && startsWithPrefix(inside + step)) {
+    inside += step;
+    step *= 2;
+  }
+  size_t low = inside + 1;
+  size_t high = std::min(inside + step, count);
+  while (low < high) {
+    const size_t middle = low + (high - low) / 2;
+    if (startsWithPrefix(middle)) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
 int64_t IndexData::findTerm(std::string_view text) const {
   const size_t index = lowerBound(text);
   if (index < termCount() && term(index) == text) {
