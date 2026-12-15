@@ -23,11 +23,20 @@ struct Span {
 };
 
 inline constexpr uint32_t kAbsentFieldLength = 0xFFFFFFFF;
+/**
+ * A null field length read from a MiniSearch JSON index (a hole of a JavaScript array). Like an absent field it
+ * has no postings, but MiniSearch's discard counts it as a length of 0 in the average field length.
+ */
+inline constexpr uint32_t kNullFieldLength = 0xFFFFFFFE;
+
+inline bool hasFieldLength(uint32_t length) {
+  return length != kAbsentFieldLength && length != kNullFieldLength;
+}
 
 /**
  * The immutable, searchable form of an index. Its arrays live either in vectors built in memory or in a
  * memory-mapped snapshot file, read in place. Every document slot keeps its MiniSearch short id: slot `n`
- * is short id `n`, and discarded slots stay until a vacuum.
+ * is short id `n`. A discarded slot keeps its short id, never reused as in MiniSearch, but no data.
  *
  * Terms are sorted by their UTF-8 bytes, so a prefix is a contiguous range. The postings of a term are
  * sorted by field, then by slot, and never point to a discarded slot.
@@ -37,7 +46,10 @@ struct IndexData {
   std::vector<std::string> storeFields;
   TermProcessor processTerm = TermProcessor::Lowercase;
 
+  std::string idField;
   uint32_t slotCount = 0;
+  /** MiniSearch's nextId: the short id of the next document added, at least slotCount */
+  uint32_t nextId = 0;
   uint32_t documentCount = 0;
   uint32_t dirtCount = 0;
 
@@ -50,7 +62,7 @@ struct IndexData {
   /** JSON object of the stored fields of each document, empty when none */
   Span<uint64_t> storedOffsets;
   Span<char> storedBlob;
-  /** slotCount × fieldCount unique token counts, kAbsentFieldLength when the field was missing */
+  /** slotCount × fieldCount unique token counts, kAbsentFieldLength / kNullFieldLength when the field was missing */
   Span<uint32_t> fieldLengths;
 
   Span<uint64_t> termOffsets;

@@ -30,7 +30,8 @@ jest.mock('../NativeMinisearchTurbo', () => ({
   },
 }));
 
-const native = jest.mocked(NativeMinisearchTurbo);
+// The mock above always provides the module
+const native = jest.mocked(NativeMinisearchTurbo!);
 
 const result = (
   id: string,
@@ -133,6 +134,7 @@ describe('MiniSearch (JavaScript side)', () => {
     expect(JSON.parse(native.search.mock.calls[0]![2])).toEqual({
       combineWith: 'AND',
       prefix: 'last',
+      limit: 0,
     });
   });
 
@@ -144,7 +146,10 @@ describe('MiniSearch (JavaScript side)', () => {
     expect(native.has.mock.calls.map((call) => call[1])).toEqual(['1', '"1"']);
     expect(native.discard).toHaveBeenCalledWith(7, '"x"');
     expect(index.getStoredFields(1)).toEqual({ title: 'a' });
-    expect(() => index.has(undefined)).toThrow(/invalid document id/);
+    // As in MiniSearch: no id is not an error for a lookup
+    expect(index.has(undefined)).toBe(false);
+    expect(index.getStoredFields(undefined)).toBeUndefined();
+    expect(() => index.discard(undefined)).toThrow(/invalid document id/);
   });
 
   test('a released index refuses every call, and a failed load releases its index', async () => {
@@ -182,5 +187,114 @@ describe('MiniSearch (JavaScript side)', () => {
     expect(native.saveSnapshot).toHaveBeenCalledWith(7, '/index.bin');
     expect(index.documentCount).toBe(2);
     expect(index.toJSON()).toEqual({ documentCount: 0 });
+  });
+
+  test('removeAll removes the given documents only, and refuses an undefined list', () => {
+    const index = new MiniSearch<{ id: string; title: string }>({
+      fields: ['title'],
+    });
+    index.removeAll([
+      { id: 'a', title: 'x' },
+      { id: 'b', title: 'y' },
+    ]);
+    expect(native.discard.mock.calls.map((call) => call[1])).toEqual([
+      '"a"',
+      '"b"',
+    ]);
+    expect(native.removeAll).not.toHaveBeenCalled();
+    expect(() => index.removeAll(undefined)).toThrow(
+      /Expected documents to be present/
+    );
+    expect(native.removeAll).not.toHaveBeenCalled();
+    index.removeAll();
+    expect(native.removeAll).toHaveBeenCalledTimes(1);
+  });
+
+  test('remove and replace find the document by its id field', () => {
+    const index = new MiniSearch<{ name: string }>({
+      fields: ['name'],
+      idField: 'name',
+    });
+    index.remove({ name: 'Quercus' });
+    expect(native.discard).toHaveBeenLastCalledWith(7, '"Quercus"');
+    index.replace({ name: 'Fagus' });
+    expect(native.discard).toHaveBeenLastCalledWith(7, '"Fagus"');
+    expect(JSON.parse(native.addAll.mock.calls[0]![1])).toEqual([
+      { name: 'Fagus' },
+    ]);
+    expect(() => index.remove({} as never)).toThrow(/ID field "name"/);
+  });
+
+  test('dirtFactor and isVacuuming follow MiniSearch', () => {
+    native.getCounts.mockReturnValueOnce({
+      documentCount: 6,
+      termCount: 1,
+      dirtCount: 3,
+    });
+    const index = new MiniSearch({ fields: ['a'] });
+    expect(index.dirtFactor).toBe(0.3);
+    expect(index.isVacuuming).toBe(false);
+  });
+
+  test('documents cross as JSON with the text MiniSearch would index for other values', () => {
+    const index = new MiniSearch({ fields: ['a', 'b', 'c', 'd'] });
+    const date = new Date(Date.UTC(2024, 0, 1));
+    index.addAll([{ id: 1, a: date, b: NaN, c: Infinity, d: BigInt(12) }]);
+    expect(JSON.parse(native.addAll.mock.calls[0]![1])).toEqual([
+      { id: 1, a: date.toString(), b: 'NaN', c: 'Infinity', d: '12' },
+    ]);
+  });
+
+  test('an explicit undefined option restores the default, Infinity stays a number', () => {
+    const index = new MiniSearch({
+      fields: ['a'],
+      searchOptions: { fuzzy: 0.2, filter: () => false },
+    });
+    native.search.mockReturnValueOnce({
+      results: [result('a', 1, ['x'])],
+      total: 1,
+    });
+    const results = index.search('x', {
+      fuzzy: undefined,
+      filter: undefined,
+      maxFuzzy: Infinity,
+    });
+    expect(JSON.parse(native.search.mock.calls[0]![2])).toEqual({
+      fuzzy: null,
+      maxFuzzy: Number.MAX_VALUE,
+    });
+    // The global JavaScript filter is overridden by the explicit undefined
+    expect(results.map((r) => r.id)).toEqual(['a']);
+  });
+
+  test('where and limit are refused inside a query object', () => {
+    const index = new MiniSearch({ fields: ['a'] });
+    expect(() =>
+      index.search({ queries: ['x'], where: { field: 'k', in: ['a'] } })
+    ).toThrow(/whole search/);
+    expect(() => index.search({ queries: ['x'], limit: 3 })).toThrow(
+      /whole search/
+    );
+  });
+
+  test('autoSuggest considers every match, its own limit keeps suggestions', () => {
+    const index = new MiniSearch({
+      fields: ['a'],
+      searchOptions: { limit: 1 },
+    });
+    native.search.mockReturnValueOnce({
+      results: [
+        result('a', 4, ['oak']),
+        result('b', 2, ['oakland']),
+        result('c', 1, ['oaks']),
+      ],
+      total: 3,
+    });
+    expect(
+      index.autoSuggest('oak', { limit: 2 }).map((s) => s.suggestion)
+    ).toEqual(['oak', 'oakland']);
+    expect(JSON.parse(native.search.mock.calls[0]![2])).toMatchObject({
+      limit: 0,
+    });
   });
 });

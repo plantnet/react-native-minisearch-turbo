@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "core/Json.h"
+#include "core/SearchIndex.h"
+#include "core/Worker.h"
 
 namespace facebook::react {
 

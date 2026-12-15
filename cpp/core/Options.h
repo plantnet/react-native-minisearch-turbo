@@ -38,11 +38,16 @@ enum class PrefixMode {
   Last,
 };
 
-/** A declarative filter clause: the document passes when one of its values matches */
+/**
+ * A declarative filter clause: the document passes when one of its values is in `in` or starts with one of
+ * `prefixes`. A list that is given but empty matches nothing; with neither list, any value passes.
+ */
 struct FilterClause {
   std::string field;
   std::vector<std::string> in;
   std::vector<std::string> prefixes;
+  bool hasIn = false;
+  bool hasPrefixes = false;
 };
 
 /** MiniSearch search options, with declarative stand-ins for its callbacks */
@@ -50,7 +55,7 @@ struct SearchOptions {
   std::optional<std::vector<std::string>> fields;
   std::vector<std::pair<std::string, double>> boost;
   PrefixMode prefix = PrefixMode::None;
-  /** 0: off. Below 1: share of the term length. 1 or more: edit distance. */
+  /** 0: off. Below 1: share of the term length. 1 or more: edit distance (capped by kMaxFuzzyDistance). */
   double fuzzy = 0;
   /** Fuzzy only applies to terms at least this long (in UTF-16 units) */
   uint32_t fuzzyMinLength = 0;
@@ -63,8 +68,15 @@ struct SearchOptions {
   /** Keep the best `limit` results only, 0 for all */
   uint32_t limit = 0;
 
-  /** Applies the keys present in `json` over these options */
+  /**
+   * Applies the keys present in `json` over these options, as MiniSearch's object spread does: a null value
+   * (an explicit undefined in JavaScript) restores the default, and `weights` / `bm25` objects replace the
+   * whole setting, their missing keys taking the defaults.
+   */
   void merge(const JsonValue& json);
 };
+
+/** Largest edit distance of a fuzzy search, as MiniSearch's Uint8Array Levenshtein matrix allows */
+inline constexpr uint32_t kMaxFuzzyDistance = 255;
 
 } // namespace minisearchturbo

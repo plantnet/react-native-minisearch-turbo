@@ -5,6 +5,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+
 #include "Unicode.h"
 
 namespace minisearchturbo {
@@ -12,6 +16,31 @@ namespace minisearchturbo {
 namespace {
 
 constexpr int kMaxDepth = 512;
+
+// Numbers always use '.', whatever locale the host app sets. Bionic and the C library of a process that
+// never calls setlocale already do; on Apple platforms the C locale is passed explicitly.
+#if defined(__APPLE__)
+locale_t cLocale() {
+  static const locale_t locale = newlocale(LC_ALL_MASK, "C", nullptr);
+  return locale;
+}
+
+double parseDouble(const char* text) {
+  return strtod_l(text, nullptr, cLocale());
+}
+
+void formatScientific(char* buffer, size_t size, int digits, double value) {
+  snprintf_l(buffer, size, cLocale(), "%.*e", digits, value);
+}
+#else
+double parseDouble(const char* text) {
+  return std::strtod(text, nullptr);
+}
+
+void formatScientific(char* buffer, size_t size, int digits, double value) {
+  std::snprintf(buffer, size, "%.*e", digits, value);
+}
+#endif
 
 } // namespace
 
@@ -210,7 +239,7 @@ class JsonParser {
       }
     }
     std::string number(start, cursor_);
-    return std::strtod(number.c_str(), nullptr);
+    return parseDouble(number.c_str());
   }
 
   unsigned parseHex4() {
@@ -350,8 +379,8 @@ std::string formatJsNumber(double value) {
   char buffer[40];
   int precision = 1;
   for (; precision <= 17; ++precision) {
-    std::snprintf(buffer, sizeof(buffer), "%.*e", precision - 1, magnitude);
-    if (std::strtod(buffer, nullptr) == magnitude) {
+    formatScientific(buffer, sizeof(buffer), precision - 1, magnitude);
+    if (parseDouble(buffer) == magnitude) {
       break;
     }
   }
@@ -390,8 +419,21 @@ std::string formatJsNumber(double value) {
 void writeJsonString(std::string_view text, std::string& output) {
   static constexpr char kHex[] = "0123456789abcdef";
   output.push_back('"');
-  for (const char character : text) {
+  for (size_t at = 0; at < text.size(); ++at) {
+    const char character = text[at];
     const auto byte = static_cast<unsigned char>(character);
+    // A lone surrogate (WTF-8 bytes ED A0-BF xx) is escaped as JSON.stringify escapes it
+    if (byte == 0xED && at + 2 < text.size() && (static_cast<unsigned char>(text[at + 1]) & 0xE0) == 0xA0) {
+      const unsigned codeUnit = 0xD000u | ((static_cast<unsigned char>(text[at + 1]) & 0x3Fu) << 6) |
+          (static_cast<unsigned char>(text[at + 2]) & 0x3Fu);
+      output.append("\\u");
+      output.push_back(kHex[(codeUnit >> 12) & 0xF]);
+      output.push_back(kHex[(codeUnit >> 8) & 0xF]);
+      output.push_back(kHex[(codeUnit >> 4) & 0xF]);
+      output.push_back(kHex[codeUnit & 0xF]);
+      at += 2;
+      continue;
+    }
     switch (character) {
       case '"':
         output.append("\\\"");

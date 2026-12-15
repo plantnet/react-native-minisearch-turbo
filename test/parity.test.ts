@@ -23,6 +23,7 @@ type JsResult = {
 type NativeResult = {
   id: unknown;
   score: number;
+  terms: string[];
   queryTerms: string[];
   match: Record<string, string[]>;
   stored: Record<string, unknown> | null;
@@ -34,9 +35,8 @@ const OPTIONS = {
 };
 const DOCUMENTS = syntheticDocuments(400);
 
-beforeAll(() => {
-  buildCli();
-});
+// At load, not in beforeAll: the describe blocks below run the engine while Jest collects the tests
+buildCli();
 
 const sortKey = (result: { id: unknown; score: number }) =>
   `${(1e6 - result.score).toPrecision(12)} ${JSON.stringify(result.id)}`;
@@ -376,6 +376,8 @@ describe('documents', () => {
       { op: 'stored', id: DOCUMENTS[200]!.id },
     ]);
     const base = discarded.length + 1;
+    // Before its vacuum the native termCount already leaves out the terms of discarded documents only
+    // (documented): it equals MiniSearch's termCount after its vacuum
     expect(outputs[base]!.value).toEqual({
       documentCount: js.documentCount,
       termCount: js.termCount,
@@ -565,5 +567,224 @@ describe('files', () => {
       'Quercus robur L.',
     ]);
     expect(outputs[6]!.ok).toBe(false);
+  });
+});
+
+describe('MiniSearch semantics that the review caught', () => {
+  test('result terms come in the order of Object.keys(match)', () => {
+    const js = new MiniSearchJs(OPTIONS);
+    js.addAll(DOCUMENTS);
+    const queries = ['ba 42', '42 ce', 'ce ba di 42'];
+    const outputs = runNative(OPTIONS, [
+      { op: 'addAll', documents: DOCUMENTS },
+      ...queries.map((query) => ({ op: 'search', query })),
+    ]);
+    queries.forEach((query, index) => {
+      const expected = new Map(
+        js
+          .search(query)
+          .map((result) => [JSON.stringify(result.id), result.terms])
+      );
+      for (const result of outputs[index + 1]!.value as NativeResult[]) {
+        expect(result.terms).toEqual(expected.get(JSON.stringify(result.id)));
+      }
+    });
+  });
+
+  test('query objects combine with OR unless the call or the object says otherwise', () => {
+    const options = {
+      ...OPTIONS,
+      searchOptions: { combineWith: 'AND' as const },
+    };
+    const js = new MiniSearchJs(options);
+    js.addAll(DOCUMENTS);
+    const queries = [
+      { queries: ['ba', 'ce'] },
+      { queries: ['ba ce', 'di'] },
+      { combineWith: 'AND', queries: ['ba', { queries: ['ce', 'di'] }] },
+    ];
+    const outputs = runNative(options, [
+      { op: 'addAll', documents: DOCUMENTS },
+      ...queries.map((query) => ({ op: 'search', query })),
+      { op: 'search', query: queries[0], options: { combineWith: 'AND' } },
+    ]);
+    queries.forEach((query, index) => {
+      expectSameResults(
+        outputs[index + 1]!.value as NativeResult[],
+        js.search(query as never) as JsResult[]
+      );
+    });
+    expectSameResults(
+      outputs[4]!.value as NativeResult[],
+      js.search(queries[0] as never, { combineWith: 'AND' }) as JsResult[]
+    );
+  });
+
+  test('weights replace the index ones as a whole, null restores a default, fields count once', () => {
+    const options = {
+      ...OPTIONS,
+      searchOptions: { weights: { fuzzy: 0.1, prefix: 0.9 }, fuzzy: 0.3 },
+    };
+    const js = new MiniSearchJs(options);
+    js.addAll(DOCUMENTS);
+    const outputs = runNative(options, [
+      { op: 'addAll', documents: DOCUMENTS },
+      {
+        op: 'search',
+        query: 'bace',
+        options: { prefix: true, weights: { fuzzy: 0.2 } },
+      },
+      { op: 'search', query: 'bace', options: { prefix: true, fuzzy: null } },
+      { op: 'search', query: 'ba', options: { fields: ['title', 'title'] } },
+    ]);
+    expectSameResults(
+      outputs[1]!.value as NativeResult[],
+      js.search('bace', {
+        prefix: true,
+        weights: { fuzzy: 0.2 } as never,
+      }) as JsResult[]
+    );
+    expectSameResults(
+      outputs[2]!.value as NativeResult[],
+      js.search('bace', { prefix: true, fuzzy: undefined }) as JsResult[]
+    );
+    expectSameResults(
+      outputs[3]!.value as NativeResult[],
+      js.search('ba', { fields: ['title', 'title'] }) as JsResult[]
+    );
+  });
+
+  test('an empty where list matches nothing', () => {
+    const outputs = runNative(OPTIONS, [
+      { op: 'addAll', documents: DOCUMENTS },
+      {
+        op: 'search',
+        query: 'ba',
+        options: { filter: { field: 'category', in: [] } },
+      },
+      {
+        op: 'search',
+        query: 'ba',
+        options: { filter: { field: 'category', prefix: [] } },
+      },
+      { op: 'search', query: 'ba', options: { filter: { field: 'category' } } },
+    ]);
+    expect(outputs[1]!.value).toEqual([]);
+    expect(outputs[2]!.value).toEqual([]);
+    expect((outputs[3]!.value as NativeResult[]).length).toBeGreaterThan(0);
+  });
+
+  test('discarding from a loaded MiniSearch index updates the field lengths as MiniSearch does', async () => {
+    const options = { fields: ['title', 'text'] };
+    const documents = [
+      { id: 1, title: 'a b', text: 'x' },
+      { id: 2, text: 'y' },
+      { id: 3, title: 'c', text: 'z' },
+      { id: 4, title: 'a', text: 'x y' },
+    ];
+    const source = new MiniSearchJs(options);
+    source.addAll(documents);
+    const json = JSON.stringify(source);
+    const js = MiniSearchJs.loadJSON(json, options);
+    js.discard(2);
+    await js.vacuum();
+    const outputs = runNative(options, [
+      { op: 'loadJSON', json },
+      { op: 'discard', id: 2 },
+      { op: 'vacuum' },
+      { op: 'search', query: 'a x' },
+    ]);
+    expectSameResults(
+      outputs[3]!.value as NativeResult[],
+      js.search('a x') as JsResult[]
+    );
+  });
+
+  test('an id with a lone surrogate can be found and discarded', () => {
+    const outputs = runNative(OPTIONS, [
+      { op: 'addAll', documents: [{ id: '\uD800', title: 'oak' }] },
+      { op: 'has', id: '\uD800' },
+      { op: 'discard', id: '\uD800' },
+      { op: 'has', id: '\uD800' },
+    ]);
+    expect(outputs[1]!.value).toBe(true);
+    expect(outputs[2]!.ok).toBe(true);
+    expect(outputs[3]!.value).toBe(false);
+  });
+
+  test('a snapshot records its id field, and keeps the extra fields of a loaded index', () => {
+    const dir = tempDir();
+    const path = join(dir, 'index.snapshot');
+    const saved = runNative(OPTIONS, [
+      { op: 'addAll', documents: DOCUMENTS.slice(0, 10) },
+      { op: 'save', path },
+    ]);
+    expect(saved[1]!.ok).toBe(true);
+    const otherIdField = runNative({ ...OPTIONS, idField: 'title' }, [
+      { op: 'load', path },
+    ]);
+    expect(otherIdField[0]!.error).toMatch(/other options/);
+
+    // A MiniSearch index with more fields than the options: loads, saves, loads again
+    const wide = new MiniSearchJs({ fields: ['title', 'text', 'tags'] });
+    wide.addAll(DOCUMENTS.slice(0, 10));
+    const narrowOptions = { fields: ['title'] };
+    const widePath = join(dir, 'wide.snapshot');
+    const outputs = runNative(narrowOptions, [
+      { op: 'loadJSON', json: JSON.stringify(wide) },
+      { op: 'save', path: widePath },
+      { op: 'reset' },
+      { op: 'load', path: widePath },
+      { op: 'addAll', documents: [{ id: 'new', title: 'zzz', text: 'yyy' }] },
+      { op: 'search', query: 'yyy', options: { fields: ['text'] } },
+      { op: 'search', query: 'zzz' },
+    ]);
+    expect(outputs[3]!.ok).toBe(true);
+    // As MiniSearch, only the fields of the options are indexed for a new document
+    expect(outputs[5]!.value).toEqual([]);
+    expect((outputs[6]!.value as NativeResult[]).map((r) => r.id)).toEqual([
+      'new',
+    ]);
+  });
+
+  test('huge fuzzy distances are capped instead of allocating', () => {
+    const outputs = runNative(OPTIONS, [
+      { op: 'addAll', documents: DOCUMENTS },
+      { op: 'search', query: 'bacedi', options: { fuzzy: 1e12 } },
+      {
+        op: 'search',
+        query: 'bacedi',
+        options: { fuzzy: 2, fuzzyMinLength: 1e12 },
+      },
+      {
+        op: 'search',
+        query: 'x'.repeat(5000),
+        options: { fuzzy: 0.2, maxFuzzy: 1e300 },
+      },
+    ]);
+    expect(outputs[1]!.ok).toBe(true);
+    expect((outputs[1]!.value as NativeResult[]).length).toBeGreaterThan(0);
+    expect(outputs[2]!.ok).toBe(true);
+    expect(outputs[3]!.ok).toBe(true);
+  });
+
+  test('the final sigma rule looks through combining marks, as toLowerCase does', () => {
+    const documents = [
+      { id: 1, title: 'ΑΥΤΌΣ ΑΣ́Β' },
+      { id: 2, title: 'ΟΔΟΣ' },
+    ];
+    const js = new MiniSearchJs({ fields: ['title'] });
+    js.addAll(documents);
+    const queries = ['αυτός', 'ας́β', 'οδος'];
+    const outputs = runNative({ fields: ['title'] }, [
+      { op: 'addAll', documents },
+      ...queries.map((query) => ({ op: 'search', query })),
+    ]);
+    queries.forEach((query, index) => {
+      expectSameResults(
+        outputs[index + 1]!.value as NativeResult[],
+        js.search(query) as JsResult[]
+      );
+    });
   });
 });

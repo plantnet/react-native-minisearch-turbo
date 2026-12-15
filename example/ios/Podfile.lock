@@ -2084,7 +2084,7 @@ EXTERNAL SOURCES:
 SPEC CHECKSUMS:
   FBLazyVector: 3c3be9a019176b5699455f7f66c5444b78a411c6
   hermes-engine: 3f5edf681cbf349b97ac0755336b7bf60dc83d92
-  MinisearchTurbo: 6ebb09d76817d234467257d34fdbb9e6b4d4463e
+  MinisearchTurbo: 46705644b7766990a6d20c0b77ea31dbfe6e47e6
   RCTDeprecation: bccb6545c26db881ecddfd83a3f9ea82aba1605f
   RCTRequired: b2f74764d596fc0051f00fee94b49bf41a6f7f5a
   RCTSwiftUI: c6d6a31b849b9dfa64c33b55dc91ac15dd55774c

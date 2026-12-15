@@ -14,7 +14,8 @@ Pod::Spec.new do |s|
   s.source       = { :git => "https://github.com/plantnet/react-native-minisearch-turbo.git", :tag => "v#{s.version}" }
 
   s.source_files = "ios/**/*.{h,m,mm}", "cpp/**/*.{hpp,cpp,c,h}"
-  s.private_header_files = "ios/**/*.h"
+  # Headers of the pod only: the engine headers would otherwise go to the public, flattened framework headers
+  s.private_header_files = "ios/**/*.h", "cpp/**/*.h"
 
   install_modules_dependencies(s)
 end

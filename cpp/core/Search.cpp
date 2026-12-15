@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
+#include <string>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -14,7 +16,8 @@ namespace minisearchturbo {
 
 namespace {
 
-constexpr size_t kMaxFuzzyQueryLength = 4096;
+// Longer query terms are matched exactly and by prefix only: the Levenshtein matrix grows with their square
+constexpr size_t kMaxFuzzyQueryLength = 256;
 
 struct RawResult {
   std::vector<SearchHit> hits;
@@ -144,18 +147,30 @@ double bm25Score(
            (termFrequency + params.k * (1 - params.b + params.b * fieldLength / averageFieldLength)));
 }
 
+bool isWildcardQuery(const JsonValue& query) {
+  const JsonValue* marker = query.isObject() ? query.find("$wildcard") : nullptr;
+  return marker != nullptr && marker->isBool() && marker->asBool();
+}
+
 class QueryRunner {
  public:
   QueryRunner(const IndexData& data, const IndexOptions& indexOptions, SearchResults& output)
       : data_(data), indexOptions_(indexOptions), output_(output) {}
 
-  RawResult run(const JsonValue& query, const SearchOptions& options) {
-    if (isWildcard(query)) {
+  /**
+   * @param treeCombination the combineWith of the search call and of the enclosing query objects only: as in
+   *        MiniSearch, the index-level combineWith applies to the terms of a string, never to a query object
+   */
+  RawResult run(const JsonValue& query, const SearchOptions& options, std::optional<Combination> treeCombination) {
+    if (isWildcardQuery(query)) {
       return wildcard();
     }
     if (query.isObject()) {
       SearchOptions nodeOptions = options;
       nodeOptions.merge(query);
+      if (const JsonValue* combineWith = query.find("combineWith"); combineWith != nullptr && !combineWith->isNull()) {
+        treeCombination = nodeOptions.combineWith;
+      }
       const JsonValue* queries = query.find("queries");
       if (queries == nullptr || !queries->isArray()) {
         throw std::invalid_argument("MiniSearch: a query object needs \"queries\"");
@@ -163,9 +178,9 @@ class QueryRunner {
       std::vector<RawResult> results;
       results.reserve(queries->items().size());
       for (const auto& subquery : queries->items()) {
-        results.push_back(run(subquery, nodeOptions));
+        results.push_back(run(subquery, nodeOptions, treeCombination));
       }
-      return combine(results, nodeOptions.combineWith);
+      return combine(results, treeCombination.value_or(Combination::Or));
     }
     if (!query.isString()) {
       throw std::invalid_argument("MiniSearch: a query must be a string, a query object or the wildcard");
@@ -195,11 +210,6 @@ class QueryRunner {
   SearchResults& output_;
   std::vector<std::string_view> tokens_;
 
-  static bool isWildcard(const JsonValue& query) {
-    const JsonValue* marker = query.isObject() ? query.find("$wildcard") : nullptr;
-    return marker != nullptr && marker->isBool() && marker->asBool();
-  }
-
   RawResult wildcard() {
     RawResult result;
     for (uint32_t slot = 0; slot < data_.slotCount; ++slot) {
@@ -224,10 +234,16 @@ class QueryRunner {
   }
 
   RawResult runTerm(const std::string& term, bool isPrefix, const SearchOptions& options) {
-    // Field boosts, in the order of the searched fields; a boost of 0 counts as 1, as in MiniSearch
+    // Field boosts, in the order of the searched fields; a boost of 0 counts as 1, and a field listed twice
+    // counts once, as MiniSearch's boosts object does
     std::vector<std::pair<int, double>> boosts;
     const auto& fields = options.fields ? *options.fields : indexOptions_.fields;
-    for (const auto& field : fields) {
+    for (size_t i = 0; i < fields.size(); ++i) {
+      const std::string& field = fields[i];
+      if (std::find(fields.begin(), fields.begin() + static_cast<std::ptrdiff_t>(i), field) !=
+          fields.begin() + static_cast<std::ptrdiff_t>(i)) {
+        continue;
+      }
       double boost = 1;
       for (const auto& [name, factor] : options.boost) {
         if (name == field) {
@@ -260,9 +276,10 @@ class QueryRunner {
     }
 
     if (options.fuzzy > 0 && termLength >= options.fuzzyMinLength && termLength <= kMaxFuzzyQueryLength) {
-      const double maxDistance = options.fuzzy < 1
+      const double requestedDistance = options.fuzzy < 1
           ? std::min(options.maxFuzzy, std::floor(static_cast<double>(termLength) * options.fuzzy + 0.5))
           : options.fuzzy;
+      const double maxDistance = std::min(requestedDistance, static_cast<double>(kMaxFuzzyDistance));
       if (maxDistance >= 1) {
         for (const auto& [index, distance] : fuzzyTerms(data_, term, static_cast<uint32_t>(maxDistance))) {
           // A prefix match is always scored as a prefix match
@@ -338,6 +355,34 @@ class QueryRunner {
   }
 };
 
+/** Whether JavaScript treats this property key as an array index, listing it first in Object.keys */
+bool isArrayIndexKey(std::string_view key) {
+  if (key.empty() || key.size() > 10 || (key.size() > 1 && key[0] == '0')) {
+    return false;
+  }
+  uint64_t value = 0;
+  for (const char character : key) {
+    if (character < '0' || character > '9') {
+      return false;
+    }
+    value = value * 10 + static_cast<uint64_t>(character - '0');
+  }
+  return value < 4294967295ULL;
+}
+
+/** Orders the matched terms as Object.keys(match) lists them in MiniSearch: array indices first, ascending */
+void orderMatchLikeObjectKeys(const IndexData& data, SearchHit& hit) {
+  const auto indexValue = [&data](uint32_t term) { return std::stoull(std::string(data.term(term))); };
+  std::stable_sort(hit.match.begin(), hit.match.end(), [&](const auto& a, const auto& b) {
+    const bool isAIndex = isArrayIndexKey(data.term(a.first));
+    const bool isBIndex = isArrayIndexKey(data.term(b.first));
+    if (isAIndex != isBIndex) {
+      return isAIndex;
+    }
+    return isAIndex && indexValue(a.first) < indexValue(b.first);
+  });
+}
+
 bool passesFilters(
     const IndexData& data,
     const IndexOptions& indexOptions,
@@ -347,7 +392,7 @@ bool passesFilters(
     const auto& values = data.filterColumn(clause.field, indexOptions.idField)[slot];
     bool isMatch = false;
     for (const auto& value : values) {
-      if (clause.in.empty() && clause.prefixes.empty()) {
+      if (!clause.hasIn && !clause.hasPrefixes) {
         isMatch = true;
       }
       for (const auto& candidate : clause.in) {
@@ -450,7 +495,15 @@ SearchResults search(
 
   SearchResults output;
   QueryRunner runner(data, indexOptions, output);
-  RawResult raw = runner.run(query, options);
+  // Tree nodes combine with the search call's combineWith only, OR by default
+  std::optional<Combination> callCombination;
+  if (const JsonValue* combineWith = searchOptions.isObject() ? searchOptions.find("combineWith") : nullptr;
+      combineWith != nullptr && !combineWith->isNull()) {
+    SearchOptions callOptions;
+    callOptions.merge(searchOptions);
+    callCombination = callOptions.combineWith;
+  }
+  RawResult raw = runner.run(query, options, callCombination);
 
   std::vector<SearchHit> hits;
   hits.reserve(raw.positions.size());
@@ -469,7 +522,7 @@ SearchResults search(
   const auto byScore = [&hits](uint32_t a, uint32_t b) {
     return hits[a].score != hits[b].score ? hits[a].score > hits[b].score : a < b;
   };
-  const bool isWildcard = query.isObject() && query.find("$wildcard") != nullptr;
+  const bool isWildcard = isWildcardQuery(query);
   const size_t kept = options.limit > 0 ? std::min<size_t>(options.limit, hits.size()) : hits.size();
   if (!isWildcard) {
     if (kept < hits.size()) {
@@ -481,6 +534,7 @@ SearchResults search(
   output.hits.reserve(kept);
   for (size_t i = 0; i < kept; ++i) {
     output.hits.push_back(std::move(hits[order[i]]));
+    orderMatchLikeObjectKeys(data, output.hits.back());
   }
   return output;
 }

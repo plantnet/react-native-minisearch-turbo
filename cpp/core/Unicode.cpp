@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <vector>
 
 #include "UnicodeTables.h"
 
@@ -34,24 +35,25 @@ bool isCasedLetter(char32_t codePoint) {
       (codePoint >= 0x03AC && codePoint <= 0x03CE) || (codePoint >= 0x0430 && codePoint <= 0x045F);
 }
 
-template <typename MapFn>
-std::string mapCodePoints(std::string_view text, MapFn&& map) {
-  std::string output;
-  output.reserve(text.size());
+// Case-ignorable characters that stay inside a token (combining marks, format characters): the final sigma
+// rule looks through them, as String.prototype.toLowerCase does
+bool isCaseIgnorable(char32_t codePoint) {
+  return (codePoint >= 0x0300 && codePoint <= 0x036F) || (codePoint >= 0x0483 && codePoint <= 0x0489) ||
+      (codePoint >= 0x1AB0 && codePoint <= 0x1AFF) || (codePoint >= 0x1DC0 && codePoint <= 0x1DFF) ||
+      (codePoint >= 0x20D0 && codePoint <= 0x20FF) || (codePoint >= 0xFE20 && codePoint <= 0xFE2F) ||
+      codePoint == 0x00AD || (codePoint >= 0x200B && codePoint <= 0x200F) || codePoint == 0x2060 ||
+      codePoint == 0xFEFF;
+}
+
+std::vector<char32_t> decodeAll(std::string_view text) {
+  std::vector<char32_t> codePoints;
+  codePoints.reserve(text.size());
   const char* cursor = text.data();
   const char* end = cursor + text.size();
-  char32_t previous = 0;
   while (cursor < end) {
-    char32_t codePoint = decodeUtf8(cursor, end);
-    char32_t next = 0;
-    if (cursor < end) {
-      const char* lookahead = cursor;
-      next = decodeUtf8(lookahead, end);
-    }
-    map(output, codePoint, previous, next);
-    previous = codePoint;
+    codePoints.push_back(decodeUtf8(cursor, end));
   }
-  return output;
+  return codePoints;
 }
 
 } // namespace
@@ -166,15 +168,35 @@ bool isSeparator(char32_t codePoint) {
   return codePoint <= std::prev(found)->last;
 }
 
+/** Final_Sigma of the Unicode case mapping: a cased letter before, none after, case-ignorables skipped */
+bool isFinalSigma(const std::vector<char32_t>& codePoints, size_t at) {
+  size_t before = at;
+  while (before > 0 && isCaseIgnorable(codePoints[before - 1])) {
+    --before;
+  }
+  if (before == 0 || !isCasedLetter(codePoints[before - 1])) {
+    return false;
+  }
+  size_t after = at + 1;
+  while (after < codePoints.size() && isCaseIgnorable(codePoints[after])) {
+    ++after;
+  }
+  return after == codePoints.size() || !isCasedLetter(codePoints[after]);
+}
+
 std::string toLowerCase(std::string_view text) {
-  return mapCodePoints(text, [](std::string& output, char32_t codePoint, char32_t previous, char32_t next) {
+  std::string output;
+  output.reserve(text.size());
+  const std::vector<char32_t> codePoints = decodeAll(text);
+  for (size_t at = 0; at < codePoints.size(); ++at) {
+    const char32_t codePoint = codePoints[at];
     if (codePoint < 0x80) {
       output.push_back(static_cast<char>(codePoint >= U'A' && codePoint <= U'Z' ? codePoint + 32 : codePoint));
-      return;
+      continue;
     }
-    if (codePoint == kCapitalSigma && previous != 0 && isCasedLetter(previous) && !isCasedLetter(next)) {
+    if (codePoint == kCapitalSigma && isFinalSigma(codePoints, at)) {
       appendUtf8(output, kFinalSigma);
-      return;
+      continue;
     }
     const char* mapped = findMapping(std::begin(kLowercase), std::end(kLowercase), codePoint);
     if (mapped != nullptr) {
@@ -182,18 +204,24 @@ std::string toLowerCase(std::string_view text) {
     } else {
       appendUtf8(output, codePoint);
     }
-  });
+  }
+  return output;
 }
 
 std::string foldDiacritics(std::string_view text) {
-  return mapCodePoints(text, [](std::string& output, char32_t codePoint, char32_t, char32_t) {
+  std::string output;
+  output.reserve(text.size());
+  const char* cursor = text.data();
+  const char* end = cursor + text.size();
+  while (cursor < end) {
+    const char32_t codePoint = decodeUtf8(cursor, end);
     if (codePoint < 0x80) {
       output.push_back(static_cast<char>(codePoint >= U'A' && codePoint <= U'Z' ? codePoint + 32 : codePoint));
-      return;
+      continue;
     }
     // Combining accents typed apart from their letter go too
     if (codePoint >= 0x0300 && codePoint <= 0x036F) {
-      return;
+      continue;
     }
     const char* mapped = findMapping(std::begin(kFolded), std::end(kFolded), codePoint);
     if (mapped != nullptr) {
@@ -201,7 +229,8 @@ std::string foldDiacritics(std::string_view text) {
     } else {
       appendUtf8(output, codePoint);
     }
-  });
+  }
+  return output;
 }
 
 } // namespace minisearchturbo::unicode

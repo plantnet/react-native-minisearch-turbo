@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -52,6 +53,9 @@ class IndexBuilder {
   /** Discards a document. Throws when it is not in the index. */
   void discard(std::string_view idJson);
   bool has(std::string_view idJson) const;
+  /** The stored fields JSON of a document, empty when it has none, nothing when it is not in the index */
+  std::optional<std::string> storedJson(std::string_view idJson) const;
+  uint32_t nextId() const { return nextId_; }
   /** Drops the postings of discarded documents */
   void vacuum();
   void clear();
@@ -82,6 +86,8 @@ class IndexBuilder {
 
   IndexOptions options_;
   std::vector<std::string> fieldNames_;
+  /** Id of each options field in fieldNames_ (an index loaded from JSON may list more fields) */
+  std::vector<uint16_t> optionFieldIds_;
   std::vector<Slot> slots_;
   std::vector<uint32_t> fieldLengths_;
   std::vector<double> averageFieldLength_;
@@ -89,6 +95,7 @@ class IndexBuilder {
   std::unordered_map<std::string, uint32_t> termIds_;
   std::vector<const std::string*> terms_;
   std::vector<std::vector<Posting>> postings_;
+  uint32_t nextId_ = 0;
   uint32_t documentCount_ = 0;
   uint32_t dirtCount_ = 0;
 
@@ -98,6 +105,8 @@ class IndexBuilder {
   std::unordered_map<std::string, uint32_t> termFrequencies_;
 
   uint32_t newSlot(std::string idJson, std::string storedJson);
+  void ensureSlots(size_t count);
+  void mapOptionFields();
   uint32_t termId(const std::string& term);
   void addFieldLength(uint32_t slot, size_t fieldId, uint32_t count, uint32_t length);
   void addPosting(const std::string& term, uint32_t slot, uint32_t frequency, uint16_t field);

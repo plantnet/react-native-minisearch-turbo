@@ -21,6 +21,7 @@ constexpr char kMagic[8] = {'M', 'S', 'T', 'U', 'R', 'B', 'O', '\0'};
 constexpr uint32_t kEndianMarker = 0x01020304;
 
 enum Section : uint32_t {
+  kMeta,
   kFieldNames,
   kStoreFields,
   kAverageFieldLength,
@@ -56,6 +57,8 @@ struct Header {
   uint64_t postingCount;
   uint32_t processTerm;
   uint32_t sectionCount;
+  uint32_t nextId;
+  uint32_t reserved;
   SectionEntry sections[kSectionCount];
 };
 
@@ -191,10 +194,15 @@ void writeSnapshot(const IndexData& data, const std::string& path) {
     header.postingCount = data.postingSlots.size;
     header.processTerm = static_cast<uint32_t>(data.processTerm);
     header.sectionCount = kSectionCount;
+    header.nextId = data.nextId;
 
+    std::string meta = "{\"idField\":";
+    writeJsonString(data.idField, meta);
+    meta.push_back('}');
     const std::string fieldNames = stringListJson(data.fieldNames);
     const std::string storeFields = stringListJson(data.storeFields);
     const std::pair<const void*, uint64_t> sections[kSectionCount] = {
+        {meta.data(), meta.size()},
         {fieldNames.data(), fieldNames.size()},
         {storeFields.data(), storeFields.size()},
         {data.averageFieldLength.data, data.averageFieldLength.size * sizeof(double)},
@@ -283,13 +291,25 @@ std::shared_ptr<const IndexData> readSnapshot(const std::string& path) {
 
   auto data = std::make_shared<IndexData>();
   const auto& sections = header.sections;
-  data->fieldNames = parseStringList({base + sections[kFieldNames].offset, sections[kFieldNames].bytes});
-  data->storeFields = parseStringList({base + sections[kStoreFields].offset, sections[kStoreFields].bytes});
+  data->fieldNames = parseStringList(
+      {base + sections[kFieldNames].offset, static_cast<size_t>(sections[kFieldNames].bytes)});
+  data->storeFields = parseStringList(
+      {base + sections[kStoreFields].offset, static_cast<size_t>(sections[kStoreFields].bytes)});
+  const JsonValue meta = parseJson({base + sections[kMeta].offset, static_cast<size_t>(sections[kMeta].bytes)});
+  const JsonValue* idField = meta.isObject() ? meta.find("idField") : nullptr;
+  if (idField == nullptr || !idField->isString()) {
+    fail("invalid metadata");
+  }
+  data->idField = idField->asString();
   if (data->fieldNames.size() != header.fieldCount) {
     fail("field count mismatch");
   }
   data->processTerm = static_cast<TermProcessor>(header.processTerm);
   data->slotCount = header.slotCount;
+  if (header.nextId < header.slotCount) {
+    fail("next id below the slot count");
+  }
+  data->nextId = header.nextId;
   data->documentCount = header.documentCount;
   data->dirtCount = header.dirtCount;
 

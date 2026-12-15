@@ -8,15 +8,19 @@
 #include <string>
 #include <unordered_map>
 
-#include "core/SearchIndex.h"
-#include "core/Worker.h"
+// The engine headers are included by the .cpp only: CocoaPods flattens the headers of a pod built as a
+// framework, so a "core/..." path would not resolve from here
+namespace minisearchturbo {
+class SearchIndex;
+class Worker;
+} // namespace minisearchturbo
 
 namespace facebook::react {
 
 /**
  * The C++ Turbo Module. Sync methods run on the JS thread, async ones on one serial background thread
- * per module, so the operations on an index run in the order they were called. A search reads an
- * immutable snapshot of the index and never waits for a write in progress.
+ * per module, so the operations on an index run in the order they were called. A search reads the last
+ * published copy of the index (see SearchIndex for when a read waits for a write).
  */
 class MinisearchTurboImpl : public NativeMinisearchTurboCxxSpec<MinisearchTurboImpl> {
  public:

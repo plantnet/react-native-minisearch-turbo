@@ -42,6 +42,9 @@ Span<char> spanOf(const std::string& text) {
   return {text.data(), text.size()};
 }
 
+// Short ids are allocated densely: a serialized index whose ids go beyond this is refused, not allocated
+constexpr uint32_t kMaxSlots = 1u << 24;
+
 uint32_t parseShortId(const std::string& key) {
   char* end = nullptr;
   const unsigned long value = std::strtoul(key.c_str(), &end, 10);
@@ -51,11 +54,16 @@ uint32_t parseShortId(const std::string& key) {
   return static_cast<uint32_t>(value);
 }
 
-uint32_t readCount(const JsonValue* value, const char* name) {
-  if (value == nullptr || !value->isNumber() || value->asNumber() < 0 || value->asNumber() > 0xFFFFFFF0) {
+/** A non-negative integer of the serialized index, checked before any conversion */
+uint32_t readInteger(const JsonValue* value, const char* name, double maximum = 4294967295.0) {
+  if (value == nullptr || !value->isNumber()) {
     fail(std::string("invalid \"") + name + "\" in the serialized index");
   }
-  return static_cast<uint32_t>(value->asNumber());
+  const double number = value->asNumber();
+  if (!(number >= 0) || number > maximum || std::floor(number) != number) {
+    fail(std::string("invalid \"") + name + "\" in the serialized index");
+  }
+  return static_cast<uint32_t>(number);
 }
 
 } // namespace
@@ -70,16 +78,37 @@ const JsonValue* JsonDocument::field(std::string_view name) const {
 }
 
 IndexBuilder::IndexBuilder(const IndexOptions& options)
-    : options_(options), fieldNames_(options.fields), averageFieldLength_(options.fields.size(), 0) {}
+    : options_(options), fieldNames_(options.fields), averageFieldLength_(options.fields.size(), 0) {
+  mapOptionFields();
+}
 
-uint32_t IndexBuilder::newSlot(std::string idJson, std::string storedJson) {
-  const auto slot = static_cast<uint32_t>(slots_.size());
-  if (slot == 0xFFFFFFF0) {
+void IndexBuilder::mapOptionFields() {
+  optionFieldIds_.clear();
+  for (const auto& field : options_.fields) {
+    const auto found = std::find(fieldNames_.begin(), fieldNames_.end(), field);
+    if (found == fieldNames_.end()) {
+      fail("loadJSON should be given the same options used when serializing the index");
+    }
+    optionFieldIds_.push_back(static_cast<uint16_t>(found - fieldNames_.begin()));
+  }
+}
+
+void IndexBuilder::ensureSlots(size_t count) {
+  if (count > kMaxSlots) {
     fail("too many documents");
   }
+  if (slots_.size() < count) {
+    slots_.resize(count);
+    fieldLengths_.resize(count * fieldNames_.size(), kAbsentFieldLength);
+  }
+}
+
+uint32_t IndexBuilder::newSlot(std::string idJson, std::string storedJson) {
+  const uint32_t slot = nextId_;
+  ensureSlots(static_cast<size_t>(slot) + 1);
   idToSlot_.emplace(idJson, slot);
-  slots_.push_back({std::move(idJson), std::move(storedJson), true});
-  fieldLengths_.resize(fieldLengths_.size() + fieldNames_.size(), kAbsentFieldLength);
+  slots_[slot] = {std::move(idJson), std::move(storedJson), true};
+  nextId_ += 1;
   return slot;
 }
 
@@ -135,8 +164,10 @@ void IndexBuilder::add(const DocumentSource& document) {
   const uint32_t slot = newSlot(std::move(idJson), std::move(storedJson));
   documentCount_ += 1;
 
-  for (size_t fieldId = 0; fieldId < fieldNames_.size(); ++fieldId) {
-    const JsonValue* value = document.field(fieldNames_[fieldId]);
+  // The fields of the options, as MiniSearch indexes them, whatever else a loaded index lists
+  for (size_t option = 0; option < options_.fields.size(); ++option) {
+    const uint16_t fieldId = optionFieldIds_[option];
+    const JsonValue* value = document.field(options_.fields[option]);
     if (value == nullptr || value->isNull()) {
       continue;
     }
@@ -164,7 +195,7 @@ void IndexBuilder::add(const DocumentSource& document) {
       }
     }
     for (const std::string* term : order) {
-      addPosting(*term, slot, termFrequencies_[*term], static_cast<uint16_t>(fieldId));
+      addPosting(*term, slot, termFrequencies_[*term], fieldId);
     }
   }
 }
@@ -176,19 +207,23 @@ void IndexBuilder::discard(std::string_view idJson) {
   }
   const uint32_t slot = found->second;
   idToSlot_.erase(found);
+  // The short id is never reused, as in MiniSearch, but the data of the document goes now
   Slot& entry = slots_[slot];
   entry.isAlive = false;
-  entry.storedJson.clear();
+  std::string().swap(entry.idJson);
+  std::string().swap(entry.storedJson);
 
   for (size_t fieldId = 0; fieldId < fieldNames_.size(); ++fieldId) {
     uint32_t& length = fieldLengths_[static_cast<size_t>(slot) * fieldNames_.size() + fieldId];
     if (length == kAbsentFieldLength) {
       continue;
     }
+    // A null length read from JSON counts as 0, as JavaScript's (avg * count - null) does
+    const double removed = length == kNullFieldLength ? 0 : length;
     if (documentCount_ == 1) {
       averageFieldLength_[fieldId] = 0;
     } else {
-      const double total = averageFieldLength_[fieldId] * documentCount_ - length;
+      const double total = averageFieldLength_[fieldId] * documentCount_ - removed;
       averageFieldLength_[fieldId] = total / (documentCount_ - 1);
     }
     length = kAbsentFieldLength;
@@ -202,6 +237,14 @@ bool IndexBuilder::has(std::string_view idJson) const {
   return idToSlot_.count(std::string(idJson)) != 0;
 }
 
+std::optional<std::string> IndexBuilder::storedJson(std::string_view idJson) const {
+  const auto found = idToSlot_.find(std::string(idJson));
+  if (found == idToSlot_.end()) {
+    return std::nullopt;
+  }
+  return slots_[found->second].storedJson;
+}
+
 void IndexBuilder::vacuum() {
   for (auto& termPostings : postings_) {
     termPostings.erase(
@@ -210,12 +253,14 @@ void IndexBuilder::vacuum() {
             termPostings.end(),
             [this](const Posting& posting) { return !slots_[posting.slot].isAlive; }),
         termPostings.end());
+    termPostings.shrink_to_fit();
   }
   dirtCount_ = 0;
 }
 
 void IndexBuilder::clear() {
   fieldNames_ = options_.fields;
+  mapOptionFields();
   slots_.clear();
   fieldLengths_.clear();
   averageFieldLength_.assign(fieldNames_.size(), 0);
@@ -223,6 +268,7 @@ void IndexBuilder::clear() {
   termIds_.clear();
   terms_.clear();
   postings_.clear();
+  nextId_ = 0;
   documentCount_ = 0;
   dirtCount_ = 0;
 }
@@ -240,11 +286,11 @@ std::shared_ptr<const IndexData> IndexBuilder::freeze() const {
   for (size_t slot = 0; slot < slotCount; ++slot) {
     const Slot& entry = slots_[slot];
     storage->alive[slot] = entry.isAlive ? 1 : 0;
-    storage->idBlob.append(entry.idJson);
-    storage->idOffsets.push_back(storage->idBlob.size());
     if (entry.isAlive) {
+      storage->idBlob.append(entry.idJson);
       storage->storedBlob.append(entry.storedJson);
     }
+    storage->idOffsets.push_back(storage->idBlob.size());
     storage->storedOffsets.push_back(storage->storedBlob.size());
   }
   storage->fieldLengths = fieldLengths_;
@@ -283,7 +329,9 @@ std::shared_ptr<const IndexData> IndexBuilder::freeze() const {
   data->fieldNames = fieldNames_;
   data->storeFields = options_.storeFields;
   data->processTerm = options_.processTerm;
+  data->idField = options_.idField;
   data->slotCount = static_cast<uint32_t>(slotCount);
+  data->nextId = nextId_;
   data->documentCount = documentCount_;
   data->dirtCount = dirtCount_;
   data->averageFieldLength = spanOf(storage->averageFieldLength);
@@ -306,6 +354,7 @@ std::shared_ptr<const IndexData> IndexBuilder::freeze() const {
 void IndexBuilder::thaw(const IndexData& data) {
   clear();
   fieldNames_ = data.fieldNames;
+  mapOptionFields();
   averageFieldLength_.assign(data.averageFieldLength.begin(), data.averageFieldLength.end());
   slots_.reserve(data.slotCount);
   for (uint32_t slot = 0; slot < data.slotCount; ++slot) {
@@ -329,6 +378,7 @@ void IndexBuilder::thaw(const IndexData& data) {
       return a.slot < b.slot;
     });
   }
+  nextId_ = std::max(data.nextId, data.slotCount);
   documentCount_ = data.documentCount;
   dirtCount_ = data.dirtCount;
 }
@@ -338,7 +388,7 @@ void IndexBuilder::loadMiniSearchJson(const JsonValue& json) {
     fail("the serialized index must be an object");
   }
   const JsonValue* version = json.find("serializationVersion");
-  const int serializationVersion = version != nullptr && version->isNumber() ? static_cast<int>(version->asNumber()) : 0;
+  const double serializationVersion = version != nullptr && version->isNumber() ? version->asNumber() : 0;
   if (serializationVersion != 1 && serializationVersion != 2) {
     fail("cannot deserialize an index created with an incompatible version");
   }
@@ -346,22 +396,16 @@ void IndexBuilder::loadMiniSearchJson(const JsonValue& json) {
 
   // Field ids come from the serialized index, the field names from the options
   const JsonValue* fieldIds = json.find("fieldIds");
-  if (fieldIds == nullptr || !fieldIds->isObject()) {
+  if (fieldIds == nullptr || !fieldIds->isObject() || fieldIds->members().size() > 0xFFFF) {
     fail("invalid \"fieldIds\" in the serialized index");
   }
   std::vector<std::string> names(fieldIds->members().size());
   for (const auto& [name, id] : fieldIds->members()) {
-    if (!id.isNumber() || id.asNumber() < 0 || id.asNumber() >= static_cast<double>(names.size())) {
-      fail("invalid \"fieldIds\" in the serialized index");
-    }
-    names[static_cast<size_t>(id.asNumber())] = name;
-  }
-  for (const auto& field : options_.fields) {
-    if (std::find(names.begin(), names.end(), field) == names.end()) {
-      fail("loadJSON should be given the same options used when serializing the index");
-    }
+    const uint32_t fieldId = readInteger(&id, "fieldIds", static_cast<double>(names.size()) - 1);
+    names[fieldId] = name;
   }
   fieldNames_ = names;
+  mapOptionFields();
   averageFieldLength_.assign(fieldNames_.size(), 0);
   if (const JsonValue* average = json.find("averageFieldLength"); average != nullptr && average->isArray()) {
     for (size_t i = 0; i < average->items().size() && i < fieldNames_.size(); ++i) {
@@ -370,19 +414,24 @@ void IndexBuilder::loadMiniSearchJson(const JsonValue& json) {
     }
   }
 
-  const uint32_t nextId = readCount(json.find("nextId"), "nextId");
-  slots_.resize(nextId);
-  fieldLengths_.assign(static_cast<size_t>(nextId) * fieldNames_.size(), kAbsentFieldLength);
-
+  // Slots up to the last document in the index: the discarded ones after it need no memory
+  const uint32_t nextId = readInteger(json.find("nextId"), "nextId", 0xFFFFFFF0);
   const JsonValue* documentIds = json.find("documentIds");
   if (documentIds == nullptr || !documentIds->isObject()) {
     fail("invalid \"documentIds\" in the serialized index");
   }
+  uint32_t slotCount = 0;
   for (const auto& [key, id] : documentIds->members()) {
     const uint32_t slot = parseShortId(key);
     if (slot >= nextId) {
       fail("short document id past \"nextId\" in the serialized index");
     }
+    slotCount = std::max(slotCount, slot + 1);
+  }
+  ensureSlots(slotCount);
+  nextId_ = nextId;
+  for (const auto& [key, id] : documentIds->members()) {
+    const uint32_t slot = parseShortId(key);
     slots_[slot].idJson = toJson(id);
     slots_[slot].isAlive = true;
     idToSlot_.emplace(slots_[slot].idJson, slot);
@@ -391,15 +440,13 @@ void IndexBuilder::loadMiniSearchJson(const JsonValue& json) {
   if (const JsonValue* fieldLength = json.find("fieldLength"); fieldLength != nullptr && fieldLength->isObject()) {
     for (const auto& [key, lengths] : fieldLength->members()) {
       const uint32_t slot = parseShortId(key);
-      if (slot >= nextId || !lengths.isArray()) {
+      if (slot >= slotCount || !slots_[slot].isAlive || !lengths.isArray()) {
         continue;
       }
       for (size_t fieldId = 0; fieldId < lengths.items().size() && fieldId < fieldNames_.size(); ++fieldId) {
         const JsonValue& length = lengths.items()[fieldId];
-        if (length.isNumber() && length.asNumber() >= 0) {
-          fieldLengths_[static_cast<size_t>(slot) * fieldNames_.size() + fieldId] =
-              static_cast<uint32_t>(length.asNumber());
-        }
+        fieldLengths_[static_cast<size_t>(slot) * fieldNames_.size() + fieldId] =
+            length.isNull() ? kNullFieldLength : readInteger(&length, "fieldLength", 0xFFFFFFF0);
       }
     }
   }
@@ -407,7 +454,7 @@ void IndexBuilder::loadMiniSearchJson(const JsonValue& json) {
   if (const JsonValue* storedFields = json.find("storedFields"); storedFields != nullptr && storedFields->isObject()) {
     for (const auto& [key, fields] : storedFields->members()) {
       const uint32_t slot = parseShortId(key);
-      if (slot < nextId && slots_[slot].isAlive && fields.isObject()) {
+      if (slot < slotCount && slots_[slot].isAlive && fields.isObject()) {
         slots_[slot].storedJson = toJson(fields);
       }
     }
@@ -435,17 +482,24 @@ void IndexBuilder::loadMiniSearchJson(const JsonValue& json) {
       }
       for (const auto& [slotKey, frequency] : documents->members()) {
         const uint32_t slot = parseShortId(slotKey);
-        if (slot >= nextId || !frequency.isNumber()) {
+        if (slot >= nextId) {
           fail("invalid posting in the serialized index");
         }
-        addPosting(term, slot, static_cast<uint32_t>(frequency.asNumber()), static_cast<uint16_t>(fieldId));
+        const uint32_t count = readInteger(&frequency, "index");
+        // Postings of discarded documents wait for a vacuum in MiniSearch: they are dropped here
+        if (slot < slotCount && slots_[slot].isAlive) {
+          addPosting(term, slot, count, static_cast<uint16_t>(fieldId));
+        }
       }
     }
   }
 
-  documentCount_ = readCount(json.find("documentCount"), "documentCount");
+  documentCount_ = readInteger(json.find("documentCount"), "documentCount");
   const JsonValue* dirtCount = json.find("dirtCount");
-  dirtCount_ = dirtCount != nullptr && dirtCount->isNumber() ? static_cast<uint32_t>(dirtCount->asNumber()) : 0;
+  dirtCount_ = dirtCount != nullptr && !dirtCount->isNull() ? readInteger(dirtCount, "dirtCount") : 0;
+  if (documentCount_ != idToSlot_.size()) {
+    fail("\"documentCount\" does not match \"documentIds\" in the serialized index");
+  }
 }
 
 } // namespace minisearchturbo

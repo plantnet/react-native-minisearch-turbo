@@ -1,4 +1,5 @@
 import NativeMinisearchTurbo from './NativeMinisearchTurbo';
+import type { Spec } from './NativeMinisearchTurbo';
 import type {
   AddAllFromFileOptions,
   Options,
@@ -27,13 +28,69 @@ const DEFAULT_AUTO_SUGGEST_OPTIONS: SearchOptions = {
   prefix: 'last',
 };
 
+const LINKING_ERROR =
+  "MiniSearch: the native module of 'react-native-minisearch-turbo' is not available. It needs the New " +
+  'Architecture: rebuild the app after installing the package (pod install on iOS).';
+
+/** The native module, looked up on use so that importing the package never throws (Jest, web) */
+const native = (): Spec => {
+  if (NativeMinisearchTurbo == null) {
+    throw new Error(LINKING_ERROR);
+  }
+  return NativeMinisearchTurbo;
+};
+
+/** Ids cross as JSON text; undefined when the value has no JSON form */
+const idJsonOf = (id: unknown): string | undefined => JSON.stringify(id);
+
 const toIdJson = (id: unknown): string => {
-  const json = JSON.stringify(id);
+  const json = idJsonOf(id);
   if (json === undefined) {
     throw new TypeError(`MiniSearch: invalid document id ${String(id)}`);
   }
   return json;
 };
+
+/**
+ * Documents cross as JSON: values JSON cannot hold are turned into the text MiniSearch's default
+ * stringifyField would index (Date#toString, "NaN", "Infinity", BigInt digits)
+ */
+function documentReplacer(
+  this: Record<string, unknown>,
+  key: string,
+  value: unknown
+): unknown {
+  const original = this[key];
+  if (original instanceof Date) {
+    return original.toString();
+  }
+  if (typeof original === 'number' && !Number.isFinite(original)) {
+    return String(original);
+  }
+  if (typeof original === 'bigint') {
+    return original.toString();
+  }
+  return value;
+}
+
+/**
+ * Options cross as JSON: an explicit undefined becomes null, which the engine reads as "the default", as
+ * MiniSearch's object spread does, and ±Infinity the largest finite number
+ */
+const optionsReplacer = (_key: string, value: unknown): unknown => {
+  if (value === undefined) {
+    return null;
+  }
+  if (value === Infinity || value === -Infinity) {
+    return value > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE;
+  }
+  return value;
+};
+
+const encodeOptions = (options: unknown): string =>
+  JSON.stringify(options, optionsReplacer);
+const encodeDocuments = (documents: unknown): string =>
+  JSON.stringify(documents, documentReplacer);
 
 const rejectCallbacks = (options: object, where: string): void => {
   for (const name of CALLBACK_OPTIONS) {
@@ -64,7 +121,7 @@ const toNativeOptions = (
   const { where, ...rest } = options;
   // The JavaScript filter runs after the native search: the native engine reads `where` as its filter
   delete rest.filter;
-  return where === undefined ? rest : { ...rest, filter: where };
+  return 'where' in options ? { ...rest, filter: where } : rest;
 };
 
 const queryToJson = (query: Query<never>): unknown => {
@@ -78,6 +135,11 @@ const queryToJson = (query: Query<never>): unknown => {
     return query;
   }
   const { queries, ...options } = query;
+  if ('where' in options || 'limit' in options) {
+    throw new TypeError(
+      'MiniSearch: "where" and "limit" apply to the whole search: pass them in the search options, not in a query object'
+    );
+  }
   return {
     ...toNativeOptions(options),
     queries: queries.map((subquery) => queryToJson(subquery as Query<never>)),
@@ -98,6 +160,10 @@ export default class MiniSearch<T = Record<string, unknown>> {
   private readonly options: Options<T>;
   private handle: number | null;
 
+  private get idField(): string {
+    return this.options.idField ?? 'id';
+  }
+
   constructor(options: Options<T>) {
     if (options == null || options.fields == null) {
       throw new Error('MiniSearch: option "fields" must be provided');
@@ -107,8 +173,8 @@ export default class MiniSearch<T = Record<string, unknown>> {
     // autoSuggestOptions only matter to autoSuggest, in JavaScript
     const { searchOptions, ...rest } = options;
     delete rest.autoSuggestOptions;
-    this.handle = NativeMinisearchTurbo.createIndex(
-      JSON.stringify({
+    this.handle = native().createIndex(
+      encodeOptions({
         ...rest,
         searchOptions: toNativeOptions(
           searchOptions as SearchOptions<never> | undefined
@@ -127,7 +193,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
   /** Frees the native memory of the index. It cannot be used afterwards. */
   release(): void {
     if (this.handle !== null) {
-      NativeMinisearchTurbo.releaseIndex(this.handle);
+      native().releaseIndex(this.handle);
       this.handle = null;
     }
   }
@@ -142,15 +208,12 @@ export default class MiniSearch<T = Record<string, unknown>> {
 
   /** Adds documents on the JS thread: fine for a few, prefer addAllAsync or addAllFromFile for many */
   addAll(documents: readonly T[]): void {
-    NativeMinisearchTurbo.addAll(this.nativeHandle, JSON.stringify(documents));
+    native().addAll(this.nativeHandle, encodeDocuments(documents));
   }
 
   /** Adds documents on the native background thread */
   addAllAsync(documents: readonly T[]): Promise<void> {
-    return NativeMinisearchTurbo.addAllAsync(
-      this.nativeHandle,
-      JSON.stringify(documents)
-    );
+    return native().addAllAsync(this.nativeHandle, encodeDocuments(documents));
   }
 
   /**
@@ -161,7 +224,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
     path: string,
     { layout = 'array', extraFields }: AddAllFromFileOptions = {}
   ): Promise<number> {
-    return NativeMinisearchTurbo.addAllFromFile(
+    return native().addAllFromFile(
       this.nativeHandle,
       path,
       layout,
@@ -169,9 +232,9 @@ export default class MiniSearch<T = Record<string, unknown>> {
     );
   }
 
-  /** Removes a document from the results. Its postings go at the next vacuum. */
+  /** Removes a document from the results at once. Its data is freed; its terms go at the next vacuum. */
   discard(id: unknown): void {
-    NativeMinisearchTurbo.discard(this.nativeHandle, toIdJson(id));
+    native().discard(this.nativeHandle, toIdJson(id));
   }
 
   discardAll(ids: readonly unknown[]): void {
@@ -180,38 +243,80 @@ export default class MiniSearch<T = Record<string, unknown>> {
     }
   }
 
-  /** Removes all the documents */
-  removeAll(): void {
-    NativeMinisearchTurbo.removeAll(this.nativeHandle);
+  /** Removes a document, found by its id. Like discard, its terms go at the next vacuum. */
+  remove(document: T): void {
+    const id = (document as Record<string, unknown>)[this.idField];
+    if (id == null) {
+      throw new Error(
+        `MiniSearch: document does not have ID field "${this.idField}"`
+      );
+    }
+    this.discard(id);
   }
 
-  /** Drops the data of discarded documents, on the native background thread */
+  /** Removes the given documents, or all of them when called with no argument */
+  removeAll(documents?: readonly T[]): void {
+    if (documents) {
+      for (const document of documents) {
+        this.remove(document);
+      }
+      return;
+    }
+    // removeAll(undefined) is refused, as in MiniSearch: it would silently wipe the index
+    if (arguments.length > 0) {
+      throw new Error(
+        'Expected documents to be present. Omit the argument to remove all documents.'
+      );
+    }
+    native().removeAll(this.nativeHandle);
+  }
+
+  /** Replaces the document with the same id */
+  replace(document: T): void {
+    const id = (document as Record<string, unknown>)[this.idField];
+    this.discard(id);
+    this.add(document);
+  }
+
+  /** Drops the terms of discarded documents, on the native background thread */
   vacuum(): Promise<void> {
-    return NativeMinisearchTurbo.vacuum(this.nativeHandle);
+    return native().vacuum(this.nativeHandle);
+  }
+
+  /** Vacuums run as background tasks the caller awaits: none is ever implicit */
+  get isVacuuming(): boolean {
+    return false;
+  }
+
+  get dirtFactor(): number {
+    const { documentCount, dirtCount } = native().getCounts(this.nativeHandle);
+    return dirtCount / (1 + documentCount + dirtCount);
   }
 
   has(id: unknown): boolean {
-    return NativeMinisearchTurbo.has(this.nativeHandle, toIdJson(id));
+    const idJson = idJsonOf(id);
+    return idJson !== undefined && native().has(this.nativeHandle, idJson);
   }
 
   getStoredFields(id: unknown): Record<string, unknown> | undefined {
-    const json = NativeMinisearchTurbo.getStoredFields(
-      this.nativeHandle,
-      toIdJson(id)
-    );
+    const idJson = idJsonOf(id);
+    if (idJson === undefined) {
+      return undefined;
+    }
+    const json = native().getStoredFields(this.nativeHandle, idJson);
     return json == null ? undefined : JSON.parse(json);
   }
 
   get documentCount(): number {
-    return NativeMinisearchTurbo.getCounts(this.nativeHandle).documentCount;
+    return native().getCounts(this.nativeHandle).documentCount;
   }
 
   get termCount(): number {
-    return NativeMinisearchTurbo.getCounts(this.nativeHandle).termCount;
+    return native().getCounts(this.nativeHandle).termCount;
   }
 
   get dirtCount(): number {
-    return NativeMinisearchTurbo.getCounts(this.nativeHandle).dirtCount;
+    return native().getCounts(this.nativeHandle).dirtCount;
   }
 
   /** Searches on the JS thread: a query takes well under a millisecond on most indexes */
@@ -223,7 +328,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
       query,
       searchOptions
     );
-    const output = NativeMinisearchTurbo.search(
+    const output = native().search(
       this.nativeHandle,
       queryJson,
       optionsJson
@@ -240,7 +345,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
       query,
       searchOptions
     );
-    const output = (await NativeMinisearchTurbo.searchAsync(
+    const output = (await native().searchAsync(
       this.nativeHandle,
       queryJson,
       optionsJson
@@ -248,7 +353,10 @@ export default class MiniSearch<T = Record<string, unknown>> {
     return this.filterResults(output.results, filter, limit);
   }
 
-  /** MiniSearch's autoSuggest: AND of the terms, prefix search on the last one by default */
+  /**
+   * MiniSearch's autoSuggest: AND of the terms, prefix search on the last one by default. Every matching
+   * document counts; a `limit` given to autoSuggest keeps that many suggestions.
+   */
   autoSuggest(
     queryString: string,
     options: SearchOptions<T> = {}
@@ -258,11 +366,15 @@ export default class MiniSearch<T = Record<string, unknown>> {
       ...this.options.autoSuggestOptions,
       ...options,
     };
+    const suggestionLimit = merged.limit;
     const suggestions = new Map<
       string,
       { score: number; terms: string[]; count: number }
     >();
-    for (const { score, terms } of this.search(queryString, merged)) {
+    for (const { score, terms } of this.search(queryString, {
+      ...merged,
+      limit: 0,
+    })) {
       const phrase = terms.join(' ');
       const suggestion = suggestions.get(phrase);
       if (suggestion != null) {
@@ -276,7 +388,10 @@ export default class MiniSearch<T = Record<string, unknown>> {
     for (const [suggestion, { score, terms, count }] of suggestions) {
       results.push({ suggestion, terms, score: score / count });
     }
-    return results.sort(byScore);
+    results.sort(byScore);
+    return suggestionLimit != null && suggestionLimit > 0
+      ? results.slice(0, suggestionLimit)
+      : results;
   }
 
   /** The index serialized as MiniSearch's toJSON does: MiniSearch.loadJSON reads it back */
@@ -286,12 +401,12 @@ export default class MiniSearch<T = Record<string, unknown>> {
 
   /** JSON.stringify(miniSearch), without the round trip through a JavaScript object */
   toJSONString(): string {
-    return NativeMinisearchTurbo.toJSON(this.nativeHandle);
+    return native().toJSON(this.nativeHandle);
   }
 
   /** Writes the binary snapshot of the index, which loadSnapshot maps back in milliseconds */
   saveSnapshot(path: string): Promise<void> {
-    return NativeMinisearchTurbo.saveSnapshot(this.nativeHandle, path);
+    return native().saveSnapshot(this.nativeHandle, path);
   }
 
   /** Loads an index serialized by MiniSearch (JavaScript or native) on the JS thread */
@@ -301,7 +416,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
   ): MiniSearch<T> {
     const index = new MiniSearch<T>(options);
     try {
-      NativeMinisearchTurbo.loadJSON(index.nativeHandle, json);
+      native().loadJSON(index.nativeHandle, json);
     } catch (error) {
       index.release();
       throw error;
@@ -315,7 +430,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
     options: Options<T>
   ): Promise<MiniSearch<T>> {
     return MiniSearch.loadInto(options, (handle) =>
-      NativeMinisearchTurbo.loadJSONAsync(handle, json)
+      native().loadJSONAsync(handle, json)
     );
   }
 
@@ -325,7 +440,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
     options: Options<T>
   ): Promise<MiniSearch<T>> {
     return MiniSearch.loadInto(options, (handle) =>
-      NativeMinisearchTurbo.loadJSONFile(handle, path)
+      native().loadJSONFile(handle, path)
     );
   }
 
@@ -335,7 +450,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
     options: Options<T>
   ): Promise<MiniSearch<T>> {
     return MiniSearch.loadInto(options, (handle) =>
-      NativeMinisearchTurbo.loadSnapshot(handle, path)
+      native().loadSnapshot(handle, path)
     );
   }
 
@@ -357,8 +472,15 @@ export default class MiniSearch<T = Record<string, unknown>> {
     query: Query<T>,
     searchOptions: SearchOptions<T>
   ): [string, string, SearchOptions<T>['filter'], number | undefined] {
-    const filter = searchOptions.filter ?? this.options.searchOptions?.filter;
-    const limit = searchOptions.limit ?? this.options.searchOptions?.limit;
+    // A key given in the call, even undefined, wins over the index options, as in MiniSearch's spread
+    const filter =
+      'filter' in searchOptions
+        ? searchOptions.filter
+        : this.options.searchOptions?.filter;
+    const limit =
+      'limit' in searchOptions
+        ? searchOptions.limit
+        : this.options.searchOptions?.limit;
     const nativeOptions = toNativeOptions(
       searchOptions as SearchOptions<never>
     );
@@ -367,8 +489,8 @@ export default class MiniSearch<T = Record<string, unknown>> {
       nativeOptions.limit = 0;
     }
     return [
-      JSON.stringify(queryToJson(query as Query<never>)),
-      JSON.stringify(nativeOptions),
+      encodeOptions(queryToJson(query as Query<never>)),
+      encodeOptions(nativeOptions),
       filter,
       limit,
     ];

@@ -17,7 +17,9 @@ void writeSnapshot(const IndexData& data, const std::string& path);
 
 /**
  * Maps a snapshot in memory and checks it, so a corrupt file fails with an error and never reads out of
- * bounds. The arrays are used in place: loading costs one mmap and a pass over the offsets.
+ * bounds. The arrays are used in place: loading costs one mmap and a pass over the offsets. The file must
+ * not be rewritten in place while an index uses it (write elsewhere and rename, as writeSnapshot does):
+ * a truncated mapping crashes with SIGBUS.
  */
 std::shared_ptr<const IndexData> readSnapshot(const std::string& path);
 

@@ -34,6 +34,15 @@ double readNumber(const JsonValue& json, const char* name) {
   return json.asNumber();
 }
 
+/** A count option: negative is 0, beyond uint32 is clamped before the conversion */
+uint32_t readCount(const JsonValue& json, const char* name) {
+  const double value = readNumber(json, name);
+  if (value <= 0) {
+    return 0;
+  }
+  return static_cast<uint32_t>(std::min(value, 4294967295.0));
+}
+
 std::string lowercase(std::string text) {
   for (char& character : text) {
     character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
@@ -51,11 +60,13 @@ FilterClause readFilterClause(const JsonValue& json) {
     invalid("a filter clause needs a \"field\"");
   }
   clause.field = field->asString();
-  if (const JsonValue* in = json.find("in")) {
+  if (const JsonValue* in = json.find("in"); in != nullptr && !in->isNull()) {
     clause.in = readStringList(*in, "in");
+    clause.hasIn = true;
   }
-  if (const JsonValue* prefix = json.find("prefix")) {
+  if (const JsonValue* prefix = json.find("prefix"); prefix != nullptr && !prefix->isNull()) {
     clause.prefixes = readStringList(*prefix, "prefix");
+    clause.hasPrefixes = true;
   }
   return clause;
 }
@@ -111,18 +122,23 @@ void SearchOptions::merge(const JsonValue& json) {
   if (!json.isObject()) {
     return;
   }
+  const SearchOptions defaults;
   for (const auto& [key, value] : json.members()) {
+    const bool isDefault = value.isNull();
     if (key == "fields") {
-      if (value.isNull()) {
+      if (isDefault) {
         fields.reset();
       } else {
         fields = readStringList(value, "fields");
       }
     } else if (key == "boost") {
+      boost.clear();
+      if (isDefault) {
+        continue;
+      }
       if (!value.isObject()) {
         invalid("\"boost\" must be an object");
       }
-      boost.clear();
       for (const auto& [field, factor] : value.members()) {
         boost.emplace_back(field, readNumber(factor, "boost"));
       }
@@ -131,16 +147,16 @@ void SearchOptions::merge(const JsonValue& json) {
         prefix = value.asBool() ? PrefixMode::All : PrefixMode::None;
       } else if (value.isString() && value.asString() == "last") {
         prefix = PrefixMode::Last;
-      } else if (value.isNull()) {
-        prefix = PrefixMode::None;
+      } else if (isDefault) {
+        prefix = defaults.prefix;
       } else {
         invalid("\"prefix\" must be a boolean or \"last\"");
       }
     } else if (key == "fuzzy") {
       if (value.isBool()) {
         fuzzy = value.asBool() ? 0.2 : 0;
-      } else if (value.isNull()) {
-        fuzzy = 0;
+      } else if (isDefault) {
+        fuzzy = defaults.fuzzy;
       } else {
         fuzzy = readNumber(value, "fuzzy");
         if (fuzzy < 0) {
@@ -148,20 +164,30 @@ void SearchOptions::merge(const JsonValue& json) {
         }
       }
     } else if (key == "fuzzyMinLength") {
-      fuzzyMinLength = static_cast<uint32_t>(std::max(0.0, readNumber(value, "fuzzyMinLength")));
+      fuzzyMinLength = isDefault ? defaults.fuzzyMinLength : readCount(value, "fuzzyMinLength");
     } else if (key == "maxFuzzy") {
-      maxFuzzy = readNumber(value, "maxFuzzy");
+      maxFuzzy = isDefault ? defaults.maxFuzzy : readNumber(value, "maxFuzzy");
     } else if (key == "weights") {
+      // { ...defaultSearchOptions.weights, ...weights }: the most specific object wins as a whole
+      fuzzyWeight = defaults.fuzzyWeight;
+      prefixWeight = defaults.prefixWeight;
+      if (isDefault) {
+        continue;
+      }
       if (!value.isObject()) {
         invalid("\"weights\" must be an object");
       }
-      if (const JsonValue* weight = value.find("fuzzy")) {
+      if (const JsonValue* weight = value.find("fuzzy"); weight != nullptr && !weight->isNull()) {
         fuzzyWeight = readNumber(*weight, "weights.fuzzy");
       }
-      if (const JsonValue* weight = value.find("prefix")) {
+      if (const JsonValue* weight = value.find("prefix"); weight != nullptr && !weight->isNull()) {
         prefixWeight = readNumber(*weight, "weights.prefix");
       }
     } else if (key == "combineWith") {
+      if (isDefault) {
+        combineWith = defaults.combineWith;
+        continue;
+      }
       if (!value.isString()) {
         invalid("\"combineWith\" must be a string");
       }
@@ -176,21 +202,25 @@ void SearchOptions::merge(const JsonValue& json) {
         invalid("Invalid combination operator: " + value.asString());
       }
     } else if (key == "bm25") {
+      bm25 = defaults.bm25;
+      if (isDefault) {
+        continue;
+      }
       if (!value.isObject()) {
         invalid("\"bm25\" must be an object");
       }
-      if (const JsonValue* k = value.find("k")) {
+      if (const JsonValue* k = value.find("k"); k != nullptr && !k->isNull()) {
         bm25.k = readNumber(*k, "bm25.k");
       }
-      if (const JsonValue* b = value.find("b")) {
+      if (const JsonValue* b = value.find("b"); b != nullptr && !b->isNull()) {
         bm25.b = readNumber(*b, "bm25.b");
       }
-      if (const JsonValue* d = value.find("d")) {
+      if (const JsonValue* d = value.find("d"); d != nullptr && !d->isNull()) {
         bm25.d = readNumber(*d, "bm25.d");
       }
     } else if (key == "filter") {
       filter.clear();
-      if (value.isNull()) {
+      if (isDefault) {
         continue;
       }
       if (value.isArray()) {
@@ -201,12 +231,7 @@ void SearchOptions::merge(const JsonValue& json) {
         filter.push_back(readFilterClause(value));
       }
     } else if (key == "limit") {
-      if (value.isNull()) {
-        limit = 0;
-      } else {
-        const double requested = readNumber(value, "limit");
-        limit = requested <= 0 ? 0 : static_cast<uint32_t>(std::min(requested, 4294967295.0));
-      }
+      limit = isDefault ? 0 : readCount(value, "limit");
     }
     // Other keys (queries, callbacks handled in JavaScript) are not search options of the engine
   }

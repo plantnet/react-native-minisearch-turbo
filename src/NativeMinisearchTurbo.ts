@@ -43,4 +43,5 @@ export interface Spec extends TurboModule {
   loadSnapshot(handle: number, path: string): Promise<void>;
 }
 
-export default TurboModuleRegistry.getEnforcing<Spec>('MinisearchTurbo');
+// Looked up without throwing: MiniSearch reports a missing module when an index is created
+export default TurboModuleRegistry.get<Spec>('MinisearchTurbo');

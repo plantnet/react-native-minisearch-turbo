@@ -114,18 +114,24 @@ const std::vector<std::vector<std::string>>& IndexData::filterColumn(
     const std::string& field,
     const std::string& idField) const {
   std::lock_guard<std::mutex> lock(cacheMutex_);
-  auto& column = filterColumns_[field];
-  if (column) {
-    return *column;
+  if (const auto cached = filterColumns_.find(field); cached != filterColumns_.end()) {
+    return *cached->second;
   }
-  column = std::make_unique<std::vector<std::vector<std::string>>>(slotCount);
+  // Built aside and cached only once complete: a parse error leaves no half-built column behind
+  auto column = std::make_unique<std::vector<std::vector<std::string>>>(slotCount);
   for (uint32_t slot = 0; slot < slotCount; ++slot) {
     if (alive[slot] == 0) {
       continue;
     }
     auto& values = (*column)[slot];
     if (field == idField) {
-      appendFilterValues(parseJson(idJson(slot)), values);
+      const std::string_view id = idJson(slot);
+      // Plain string ids, by far the most common, need no JSON parser
+      if (id.size() >= 2 && id.front() == '"' && id.back() == '"' && id.find('\\') == std::string_view::npos) {
+        values.emplace_back(id.substr(1, id.size() - 2));
+      } else {
+        appendFilterValues(parseJson(id), values);
+      }
       continue;
     }
     const std::string_view stored = storedJson(slot);
@@ -137,7 +143,7 @@ const std::vector<std::vector<std::string>>& IndexData::filterColumn(
       appendFilterValues(*value, values);
     }
   }
-  return *column;
+  return *filterColumns_.emplace(field, std::move(column)).first->second;
 }
 
 } // namespace minisearchturbo

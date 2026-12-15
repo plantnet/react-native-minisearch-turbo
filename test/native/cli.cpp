@@ -30,7 +30,13 @@ std::string resultsJson(SearchIndex& index, const JsonValue& query, const JsonVa
     json.append(data->idJson(hit.slot));
     json.append(",\"score\":");
     json.append(formatJsNumber(hit.score));
-    json.append(",\"queryTerms\":[");
+    // The matched terms in the order of hit.match, as the Turbo Module fills result.terms
+    json.append(",\"terms\":[");
+    for (size_t m = 0; m < hit.match.size(); ++m) {
+      if (m > 0) json.push_back(',');
+      writeJsonString(data->term(hit.match[m].first), json);
+    }
+    json.append("],\"queryTerms\":[");
     for (size_t t = 0; t < hit.queryTerms.size(); ++t) {
       if (t > 0) json.push_back(',');
       writeJsonString(results.queryTerms[hit.queryTerms[t]], json);
@@ -94,7 +100,7 @@ int main(int argc, char** argv) {
       } else if (op == "loadJSON") {
         index->loadMiniSearchJson(step.find("json")->asString());
       } else if (op == "loadJSONFile") {
-        index->loadMiniSearchJson(readFile(step.find("path")->asString()));
+        index->loadMiniSearchJsonFile(step.find("path")->asString());
       } else if (op == "save") {
         index->saveSnapshot(step.find("path")->asString());
       } else if (op == "load") {

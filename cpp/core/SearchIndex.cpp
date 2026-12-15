@@ -91,12 +91,17 @@ SearchIndex::SearchIndex(IndexOptions options)
 
 std::shared_ptr<const IndexData> SearchIndex::current() {
   if (isDirty_.load()) {
-    // A write in progress keeps the lock: search the last published data rather than wait for it
-    std::unique_lock<std::mutex> writeLock(writeMutex_, std::try_to_lock);
-    if (writeLock.owns_lock() && isDirty_.load()) {
-      publish(builder_.freeze());
+    // A sync write is not published yet: publish it, waiting for a write in progress if needed, so a read
+    // always sees the writes that returned before it
+    std::lock_guard<std::mutex> writeLock(writeMutex_);
+    if (isDirty_.load()) {
+      publishBuilder();
     }
   }
+  return published();
+}
+
+std::shared_ptr<const IndexData> SearchIndex::published() {
   std::lock_guard<std::mutex> lock(dataMutex_);
   return data_;
 }
@@ -107,6 +112,16 @@ void SearchIndex::publish(std::shared_ptr<const IndexData> data) {
     data_ = std::move(data);
   }
   isDirty_.store(false);
+}
+
+void SearchIndex::publishBuilder() {
+  try {
+    publish(builder_.freeze());
+  } catch (...) {
+    // The builder holds the change: the next read publishes it again rather than serve older data
+    isDirty_.store(true);
+    throw;
+  }
 }
 
 void SearchIndex::ensureBuilder() {
@@ -141,7 +156,7 @@ void SearchIndex::addAll(const JsonValue& documents, bool shouldPublish) {
     throw;
   }
   if (shouldPublish) {
-    publish(builder_.freeze());
+    publishBuilder();
   } else {
     isDirty_.store(true);
   }
@@ -171,7 +186,7 @@ size_t SearchIndex::addAllFromFile(const std::string& path, DocumentLayout layou
     isDirty_.store(true);
     throw;
   }
-  publish(builder_.freeze());
+  publishBuilder();
   return added;
 }
 
@@ -186,40 +201,61 @@ void SearchIndex::removeAll() {
   std::lock_guard<std::mutex> writeLock(writeMutex_);
   builder_.clear();
   isBuilderCurrent_ = true;
-  publish(builder_.freeze());
+  publishBuilder();
 }
 
 void SearchIndex::vacuum() {
   std::lock_guard<std::mutex> writeLock(writeMutex_);
   ensureBuilder();
   builder_.vacuum();
-  publish(builder_.freeze());
+  publishBuilder();
+}
+
+template <typename FromBuilder, typename FromData>
+auto SearchIndex::read(FromBuilder&& fromBuilder, FromData&& fromData) {
+  if (isDirty_.load()) {
+    // Unpublished sync writes: the builder answers, without freezing the whole index for one lookup
+    std::lock_guard<std::mutex> writeLock(writeMutex_);
+    if (isDirty_.load()) {
+      return fromBuilder(builder_);
+    }
+  }
+  return fromData(*published());
 }
 
 bool SearchIndex::has(std::string_view idJson) {
-  return current()->slotOfId(idJson) >= 0;
+  return read(
+      [idJson](const IndexBuilder& builder) { return builder.has(idJson); },
+      [idJson](const IndexData& data) { return data.slotOfId(idJson) >= 0; });
 }
 
 std::optional<std::string> SearchIndex::storedFields(std::string_view idJson) {
-  const auto data = current();
-  const int64_t slot = data->slotOfId(idJson);
-  if (slot < 0) {
-    return std::nullopt;
-  }
-  const std::string_view stored = data->storedJson(static_cast<uint32_t>(slot));
+  auto stored = read(
+      [idJson](const IndexBuilder& builder) { return builder.storedJson(idJson); },
+      [idJson](const IndexData& data) -> std::optional<std::string> {
+        const int64_t slot = data.slotOfId(idJson);
+        if (slot < 0) {
+          return std::nullopt;
+        }
+        return std::string(data.storedJson(static_cast<uint32_t>(slot)));
+      });
   // MiniSearch has no stored fields entry when storeFields is empty
-  if (stored.empty()) {
+  if (stored && stored->empty()) {
     return options_.storeFields.empty() ? std::nullopt : std::optional<std::string>("{}");
   }
-  return std::string(stored);
+  return stored;
 }
 
 uint32_t SearchIndex::documentCount() {
-  return current()->documentCount;
+  return read(
+      [](const IndexBuilder& builder) { return builder.documentCount(); },
+      [](const IndexData& data) { return data.documentCount; });
 }
 
 uint32_t SearchIndex::dirtCount() {
-  return current()->dirtCount;
+  return read(
+      [](const IndexBuilder& builder) { return builder.dirtCount(); },
+      [](const IndexData& data) { return data.dirtCount; });
 }
 
 size_t SearchIndex::termCount() {
@@ -242,7 +278,7 @@ std::string SearchIndex::toMiniSearchJson() {
   json.append("{\"documentCount\":");
   json.append(std::to_string(index.documentCount));
   json.append(",\"nextId\":");
-  json.append(std::to_string(index.slotCount));
+  json.append(std::to_string(index.nextId));
 
   json.append(",\"documentIds\":{");
   bool isFirst = true;
@@ -290,7 +326,7 @@ std::string SearchIndex::toMiniSearchJson() {
         json.push_back(',');
       }
       const uint32_t fieldLength = index.fieldLength(slot, fieldId);
-      json.append(fieldLength == kAbsentFieldLength ? "null" : std::to_string(fieldLength));
+      json.append(hasFieldLength(fieldLength) ? std::to_string(fieldLength) : "null");
     }
     json.push_back(']');
   }
@@ -373,11 +409,12 @@ void SearchIndex::loadMiniSearchJsonFile(const std::string& path) {
 }
 
 void SearchIndex::checkCompatible(const IndexData& data) const {
-  if (data.fieldNames.size() != options_.fields.size() || data.processTerm != options_.processTerm ||
-      data.storeFields != options_.storeFields) {
+  if (data.processTerm != options_.processTerm || data.storeFields != options_.storeFields ||
+      data.idField != options_.idField) {
     throw std::invalid_argument(
-        "MiniSearch: the snapshot was built with other options (fields, storeFields or processTerm)");
+        "MiniSearch: the snapshot was built with other options (idField, storeFields or processTerm)");
   }
+  // An index loaded from a MiniSearch JSON may list more fields than the options
   for (const auto& field : options_.fields) {
     if (data.fieldId(field) < 0) {
       throw std::invalid_argument("MiniSearch: the snapshot was built with other fields");
