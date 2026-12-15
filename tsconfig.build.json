@@ -1,4 +1,11 @@
 {
   "extends": "./tsconfig",
-  "exclude": ["example", "lib"]
+  "exclude": [
+    "example",
+    "lib",
+    "test",
+    "**/__tests__",
+    "jest.config.js",
+    "scripts"
+  ]
 }
