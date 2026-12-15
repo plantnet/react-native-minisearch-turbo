@@ -45,6 +45,7 @@ class MinisearchTurboImpl : public NativeMinisearchTurboCxxSpec<MinisearchTurboI
   bool has(jsi::Runtime& rt, double handle, std::string idJson);
   std::optional<jsi::String> getStoredFields(jsi::Runtime& rt, double handle, std::string idJson);
   jsi::Object getCounts(jsi::Runtime& rt, double handle);
+  double getTermCount(jsi::Runtime& rt, double handle);
 
   jsi::Object search(jsi::Runtime& rt, double handle, std::string queryJson, std::string optionsJson);
   jsi::Value searchAsync(jsi::Runtime& rt, double handle, std::string queryJson, std::string optionsJson);

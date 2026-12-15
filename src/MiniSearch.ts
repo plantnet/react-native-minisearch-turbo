@@ -40,8 +40,9 @@ const native = (): Spec => {
   return NativeMinisearchTurbo;
 };
 
-/** Ids cross as JSON text; undefined when the value has no JSON form */
-const idJsonOf = (id: unknown): string | undefined => JSON.stringify(id);
+/** Ids cross as JSON text, converted as in documents; undefined when the value has no JSON form */
+const idJsonOf = (id: unknown): string | undefined =>
+  JSON.stringify(id, documentReplacer);
 
 const toIdJson = (id: unknown): string => {
   const json = idJsonOf(id);
@@ -159,6 +160,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
 
   private readonly options: Options<T>;
   private handle: number | null;
+  private pendingVacuums = 0;
 
   private get idField(): string {
     return this.options.idField ?? 'id';
@@ -280,12 +282,17 @@ export default class MiniSearch<T = Record<string, unknown>> {
 
   /** Drops the terms of discarded documents, on the native background thread */
   vacuum(): Promise<void> {
-    return native().vacuum(this.nativeHandle);
+    this.pendingVacuums += 1;
+    return native()
+      .vacuum(this.nativeHandle)
+      .finally(() => {
+        this.pendingVacuums -= 1;
+      });
   }
 
-  /** Vacuums run as background tasks the caller awaits: none is ever implicit */
+  /** True while a vacuum started by vacuum() runs: none is ever implicit */
   get isVacuuming(): boolean {
-    return false;
+    return this.pendingVacuums > 0;
   }
 
   get dirtFactor(): number {
@@ -312,7 +319,7 @@ export default class MiniSearch<T = Record<string, unknown>> {
   }
 
   get termCount(): number {
-    return native().getCounts(this.nativeHandle).termCount;
+    return native().getTermCount(this.nativeHandle);
   }
 
   get dirtCount(): number {

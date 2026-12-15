@@ -83,7 +83,11 @@ export type Suggestion = {
   score: number;
 };
 
-export type QueryCombination<T = unknown> = SearchOptions<T> & {
+/** `where` and `limit` apply to the whole search only */
+export type QueryCombination<T = unknown> = Omit<
+  SearchOptions<T>,
+  'where' | 'limit'
+> & {
   queries: Query<T>[];
 };
 

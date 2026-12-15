@@ -67,6 +67,11 @@ static facebook::jsi::Value __hostFunction_NativeMinisearchTurboSpecJSI_getCount
   return static_cast<JavaTurboModule &>(turboModule).invokeJavaMethod(rt, ObjectKind, "getCounts", "(D)Lcom/facebook/react/bridge/WritableMap;", args, count, cachedMethodId);
 }
 
+static facebook::jsi::Value __hostFunction_NativeMinisearchTurboSpecJSI_getTermCount(facebook::jsi::Runtime& rt, TurboModule &turboModule, const facebook::jsi::Value* args, size_t count) {
+  static jmethodID cachedMethodId = nullptr;
+  return static_cast<JavaTurboModule &>(turboModule).invokeJavaMethod(rt, NumberKind, "getTermCount", "(D)D", args, count, cachedMethodId);
+}
+
 static facebook::jsi::Value __hostFunction_NativeMinisearchTurboSpecJSI_search(facebook::jsi::Runtime& rt, TurboModule &turboModule, const facebook::jsi::Value* args, size_t count) {
   static jmethodID cachedMethodId = nullptr;
   return static_cast<JavaTurboModule &>(turboModule).invokeJavaMethod(rt, ObjectKind, "search", "(DLjava/lang/String;Ljava/lang/String;)Lcom/facebook/react/bridge/WritableMap;", args, count, cachedMethodId);
@@ -120,6 +125,7 @@ NativeMinisearchTurboSpecJSI::NativeMinisearchTurboSpecJSI(const JavaTurboModule
   methodMap_["has"] = MethodMetadata {2, __hostFunction_NativeMinisearchTurboSpecJSI_has};
   methodMap_["getStoredFields"] = MethodMetadata {2, __hostFunction_NativeMinisearchTurboSpecJSI_getStoredFields};
   methodMap_["getCounts"] = MethodMetadata {1, __hostFunction_NativeMinisearchTurboSpecJSI_getCounts};
+  methodMap_["getTermCount"] = MethodMetadata {1, __hostFunction_NativeMinisearchTurboSpecJSI_getTermCount};
   methodMap_["search"] = MethodMetadata {3, __hostFunction_NativeMinisearchTurboSpecJSI_search};
   methodMap_["searchAsync"] = MethodMetadata {3, __hostFunction_NativeMinisearchTurboSpecJSI_searchAsync};
   methodMap_["toJSON"] = MethodMetadata {1, __hostFunction_NativeMinisearchTurboSpecJSI_toJSON};

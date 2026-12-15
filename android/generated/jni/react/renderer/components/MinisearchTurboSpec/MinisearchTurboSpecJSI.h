@@ -33,6 +33,7 @@ protected:
     methodMap_["has"] = MethodMetadata {.argCount = 2, .invoker = __has};
     methodMap_["getStoredFields"] = MethodMetadata {.argCount = 2, .invoker = __getStoredFields};
     methodMap_["getCounts"] = MethodMetadata {.argCount = 1, .invoker = __getCounts};
+    methodMap_["getTermCount"] = MethodMetadata {.argCount = 1, .invoker = __getTermCount};
     methodMap_["search"] = MethodMetadata {.argCount = 3, .invoker = __search};
     methodMap_["searchAsync"] = MethodMetadata {.argCount = 3, .invoker = __searchAsync};
     methodMap_["toJSON"] = MethodMetadata {.argCount = 1, .invoker = __toJSON};
@@ -137,6 +138,14 @@ private:
       bridging::getParameterCount(&T::getCounts) == 2,
       "Expected getCounts(...) to have 2 parameters");
     return bridging::callFromJs<jsi::Object>(rt, &T::getCounts,  static_cast<NativeMinisearchTurboCxxSpec*>(&turboModule)->jsInvoker_, static_cast<T*>(&turboModule),
+      count <= 0 ? throw jsi::JSError(rt, "Expected argument in position 0 to be passed") : args[0].asNumber());
+  }
+
+  static jsi::Value __getTermCount(jsi::Runtime &rt, TurboModule &turboModule, const jsi::Value* args, size_t count) {
+    static_assert(
+      bridging::getParameterCount(&T::getTermCount) == 2,
+      "Expected getTermCount(...) to have 2 parameters");
+    return bridging::callFromJs<double>(rt, &T::getTermCount,  static_cast<NativeMinisearchTurboCxxSpec*>(&turboModule)->jsInvoker_, static_cast<T*>(&turboModule),
       count <= 0 ? throw jsi::JSError(rt, "Expected argument in position 0 to be passed") : args[0].asNumber());
   }
 

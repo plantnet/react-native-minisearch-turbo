@@ -602,20 +602,40 @@ describe('MiniSearch semantics that the review caught', () => {
       { queries: ['ba', 'ce'] },
       { queries: ['ba ce', 'di'] },
       { combineWith: 'AND', queries: ['ba', { queries: ['ce', 'di'] }] },
+      // An own undefined (null in JSON) combineWith falls back to OR, under an AND parent too
+      {
+        combineWith: 'AND',
+        queries: ['ba', { combineWith: null, queries: ['ce', 'di'] }],
+      },
     ];
     const outputs = runNative(options, [
       { op: 'addAll', documents: DOCUMENTS },
       ...queries.map((query) => ({ op: 'search', query })),
       { op: 'search', query: queries[0], options: { combineWith: 'AND' } },
     ]);
+    // JSON null is how the wrapper sends an own undefined: MiniSearch gets the undefined back
+    const toJs = (value: unknown): unknown => {
+      if (Array.isArray(value)) {
+        return value.map(toJs);
+      }
+      if (value !== null && typeof value === 'object') {
+        return Object.fromEntries(
+          Object.entries(value).map(([key, item]) => [
+            key,
+            item === null ? undefined : toJs(item),
+          ])
+        );
+      }
+      return value;
+    };
     queries.forEach((query, index) => {
       expectSameResults(
         outputs[index + 1]!.value as NativeResult[],
-        js.search(query as never) as JsResult[]
+        js.search(toJs(query) as never) as JsResult[]
       );
     });
     expectSameResults(
-      outputs[4]!.value as NativeResult[],
+      outputs[queries.length + 1]!.value as NativeResult[],
       js.search(queries[0] as never, { combineWith: 'AND' }) as JsResult[]
     );
   });
@@ -703,9 +723,10 @@ describe('MiniSearch semantics that the review caught', () => {
   test('an id with a lone surrogate can be found and discarded', () => {
     const outputs = runNative(OPTIONS, [
       { op: 'addAll', documents: [{ id: '\uD800', title: 'oak' }] },
-      { op: 'has', id: '\uD800' },
-      { op: 'discard', id: '\uD800' },
-      { op: 'has', id: '\uD800' },
+      // The id text JavaScript sends: JSON.stringify escapes the lone surrogate
+      { op: 'has', idJson: JSON.stringify('\uD800') },
+      { op: 'discard', idJson: JSON.stringify('\uD800') },
+      { op: 'has', idJson: JSON.stringify('\uD800') },
     ]);
     expect(outputs[1]!.value).toBe(true);
     expect(outputs[2]!.ok).toBe(true);

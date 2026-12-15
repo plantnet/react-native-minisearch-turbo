@@ -70,6 +70,10 @@ namespace facebook::react {
       return static_cast<ObjCTurboModule&>(turboModule).invokeObjCMethod(rt, ObjectKind, "getCounts", @selector(getCounts:), args, count);
     }
 
+    static facebook::jsi::Value __hostFunction_NativeMinisearchTurboSpecJSI_getTermCount(facebook::jsi::Runtime& rt, TurboModule &turboModule, const facebook::jsi::Value* args, size_t count) {
+      return static_cast<ObjCTurboModule&>(turboModule).invokeObjCMethod(rt, NumberKind, "getTermCount", @selector(getTermCount:), args, count);
+    }
+
     static facebook::jsi::Value __hostFunction_NativeMinisearchTurboSpecJSI_search(facebook::jsi::Runtime& rt, TurboModule &turboModule, const facebook::jsi::Value* args, size_t count) {
       return static_cast<ObjCTurboModule&>(turboModule).invokeObjCMethod(rt, ObjectKind, "search", @selector(search:queryJson:optionsJson:), args, count);
     }
@@ -136,6 +140,9 @@ namespace facebook::react {
         
         
         methodMap_["getCounts"] = MethodMetadata {1, __hostFunction_NativeMinisearchTurboSpecJSI_getCounts};
+        
+        
+        methodMap_["getTermCount"] = MethodMetadata {1, __hostFunction_NativeMinisearchTurboSpecJSI_getTermCount};
         
         
         methodMap_["search"] = MethodMetadata {3, __hostFunction_NativeMinisearchTurboSpecJSI_search};

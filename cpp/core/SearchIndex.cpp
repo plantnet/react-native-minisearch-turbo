@@ -114,6 +114,12 @@ void SearchIndex::publish(std::shared_ptr<const IndexData> data) {
   isDirty_.store(false);
 }
 
+void SearchIndex::publishPending() {
+  if (isDirty_.load()) {
+    publishBuilder();
+  }
+}
+
 void SearchIndex::publishBuilder() {
   try {
     publish(builder_.freeze());
@@ -142,6 +148,9 @@ void SearchIndex::addAll(const JsonValue& documents, bool shouldPublish) {
     throw std::invalid_argument("MiniSearch: addAll expects an array of documents");
   }
   std::lock_guard<std::mutex> writeLock(writeMutex_);
+  if (shouldPublish) {
+    publishPending();
+  }
   ensureBuilder();
   // Like MiniSearch, the documents before a failing one stay added
   try {
@@ -167,6 +176,7 @@ size_t SearchIndex::addAllFromFile(const std::string& path, DocumentLayout layou
   const JsonValue* extra = extraFields.isObject() ? &extraFields : nullptr;
 
   std::lock_guard<std::mutex> writeLock(writeMutex_);
+  publishPending();
   ensureBuilder();
   size_t added = 0;
   try {
@@ -206,6 +216,7 @@ void SearchIndex::removeAll() {
 
 void SearchIndex::vacuum() {
   std::lock_guard<std::mutex> writeLock(writeMutex_);
+  publishPending();
   ensureBuilder();
   builder_.vacuum();
   publishBuilder();

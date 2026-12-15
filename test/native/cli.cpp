@@ -63,6 +63,14 @@ std::string resultsJson(SearchIndex& index, const JsonValue& query, const JsonVa
 
 } // namespace
 
+// An id as JavaScript sends it (JSON.stringify text in "idJson"), or encoded here from "id"
+std::string idJsonOf(const JsonValue& step) {
+  if (const JsonValue* idJson = step.find("idJson"); idJson != nullptr && idJson->isString()) {
+    return idJson->asString();
+  }
+  return toJson(*step.find("id"));
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::cerr << "usage: cli <scenario.json>\n";
@@ -89,11 +97,11 @@ int main(int argc, char** argv) {
         const JsonValue* options = step.find("options");
         output = resultsJson(*index, *step.find("query"), options != nullptr ? *options : empty);
       } else if (op == "discard") {
-        index->discard(toJson(*step.find("id")));
+        index->discard(idJsonOf(step));
       } else if (op == "has") {
-        output = index->has(toJson(*step.find("id"))) ? "true" : "false";
+        output = index->has(idJsonOf(step)) ? "true" : "false";
       } else if (op == "stored") {
-        auto stored = index->storedFields(toJson(*step.find("id")));
+        auto stored = index->storedFields(idJsonOf(step));
         output = stored ? *stored : "null";
       } else if (op == "toJSON") {
         output = index->toMiniSearchJson();

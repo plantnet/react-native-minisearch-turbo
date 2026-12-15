@@ -226,14 +226,40 @@ describe('MiniSearch (JavaScript side)', () => {
   });
 
   test('dirtFactor and isVacuuming follow MiniSearch', () => {
-    native.getCounts.mockReturnValueOnce({
-      documentCount: 6,
-      termCount: 1,
-      dirtCount: 3,
-    });
+    native.getCounts.mockReturnValueOnce({ documentCount: 6, dirtCount: 3 });
     const index = new MiniSearch({ fields: ['a'] });
     expect(index.dirtFactor).toBe(0.3);
     expect(index.isVacuuming).toBe(false);
+  });
+
+  test('isVacuuming is true while a vacuum runs', async () => {
+    let finish = () => {};
+    native.vacuum.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+    );
+    const index = new MiniSearch({ fields: ['a'] });
+    const vacuum = index.vacuum();
+    expect(index.isVacuuming).toBe(true);
+    finish();
+    await vacuum;
+    expect(index.isVacuuming).toBe(false);
+  });
+
+  test('ids are looked up with the text the document was indexed with', () => {
+    const index = new MiniSearch({ fields: ['a'] });
+    const date = new Date(Date.UTC(2024, 0, 1));
+    index.add({ id: date, a: 'x' });
+    index.has(date);
+    index.has(BigInt(12));
+    expect(JSON.parse(native.addAll.mock.calls[0]![1])[0].id).toBe(
+      date.toString()
+    );
+    expect(native.has.mock.calls.map((call) => call[1])).toEqual([
+      JSON.stringify(date.toString()),
+      '"12"',
+    ]);
   });
 
   test('documents cross as JSON with the text MiniSearch would index for other values', () => {
@@ -270,9 +296,12 @@ describe('MiniSearch (JavaScript side)', () => {
   test('where and limit are refused inside a query object', () => {
     const index = new MiniSearch({ fields: ['a'] });
     expect(() =>
-      index.search({ queries: ['x'], where: { field: 'k', in: ['a'] } })
+      index.search({
+        queries: ['x'],
+        where: { field: 'k', in: ['a'] },
+      } as never)
     ).toThrow(/whole search/);
-    expect(() => index.search({ queries: ['x'], limit: 3 })).toThrow(
+    expect(() => index.search({ queries: ['x'], limit: 3 } as never)).toThrow(
       /whole search/
     );
   });

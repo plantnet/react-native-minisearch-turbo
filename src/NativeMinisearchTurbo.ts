@@ -22,11 +22,13 @@ export interface Spec extends TurboModule {
 
   has(handle: number, idJson: string): boolean;
   getStoredFields(handle: number, idJson: string): string | null;
+  /** Answered at once, even right after sync writes */
   getCounts(handle: number): {
     documentCount: number;
-    termCount: number;
     dirtCount: number;
   };
+  /** Publishes pending sync writes first, as a search does */
+  getTermCount(handle: number): number;
 
   search(handle: number, queryJson: string, optionsJson: string): Object;
   searchAsync(

@@ -27,8 +27,8 @@ enum class DocumentLayout {
  * A MiniSearch index, safe to use from several threads. Writes go to a builder; searches read an immutable
  * copy of it, published by the background writes when they end and by the first read after sync writes.
  *
- * - A read sees every write that returned before it. It waits for a background write in progress only when
- *   sync writes are not published yet.
+ * - A read sees every write that returned before it. A background write first publishes the sync writes
+ *   still pending, so reads during it never wait for it.
  * - has(), getStoredFields() and the counts answer from the builder after a sync write, without publishing;
  *   the first search after sync writes publishes the whole index, so batch writes before searching.
  * - A sync write on an index waits for a background write in progress on the same index.
@@ -89,6 +89,11 @@ class SearchIndex {
   void publish(std::shared_ptr<const IndexData> data);
   /** Called with writeMutex_ held: freezes the builder and publishes it, staying dirty if that fails */
   void publishBuilder();
+  /**
+   * Called with writeMutex_ held by a long background write before it starts: publishes the sync writes
+   * still pending, so reads during the write need no lock
+   */
+  void publishPending();
   template <typename FromBuilder, typename FromData>
   auto read(FromBuilder&& fromBuilder, FromData&& fromData);
   /** Called with writeMutex_ held, before changing the builder */

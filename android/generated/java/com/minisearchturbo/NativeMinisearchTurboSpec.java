@@ -80,6 +80,10 @@ public abstract class NativeMinisearchTurboSpec extends ReactContextBaseJavaModu
 
   @ReactMethod(isBlockingSynchronousMethod = true)
   @DoNotStrip
+  public abstract double getTermCount(double handle);
+
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  @DoNotStrip
   public abstract WritableMap search(double handle, String queryJson, String optionsJson);
 
   @ReactMethod

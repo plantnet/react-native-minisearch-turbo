@@ -60,6 +60,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString * _Nullable)getStoredFields:(double)handle
                                  idJson:(NSString *)idJson;
 - (NSDictionary *)getCounts:(double)handle;
+- (NSNumber *)getTermCount:(double)handle;
 - (NSDictionary *)search:(double)handle
                queryJson:(NSString *)queryJson
              optionsJson:(NSString *)optionsJson;

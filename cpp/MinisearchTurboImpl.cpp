@@ -296,9 +296,13 @@ jsi::Object MinisearchTurboImpl::getCounts(jsi::Runtime& rt, double handle) {
   auto target = index(rt, handle);
   jsi::Object counts(rt);
   counts.setProperty(rt, "documentCount", static_cast<double>(target->documentCount()));
-  counts.setProperty(rt, "termCount", static_cast<double>(target->termCount()));
   counts.setProperty(rt, "dirtCount", static_cast<double>(target->dirtCount()));
   return counts;
+}
+
+double MinisearchTurboImpl::getTermCount(jsi::Runtime& rt, double handle) {
+  auto target = index(rt, handle);
+  return rethrowAsJsError(rt, [&] { return static_cast<double>(target->termCount()); });
 }
 
 jsi::Object MinisearchTurboImpl::search(

@@ -168,8 +168,9 @@ class QueryRunner {
     if (query.isObject()) {
       SearchOptions nodeOptions = options;
       nodeOptions.merge(query);
-      if (const JsonValue* combineWith = query.find("combineWith"); combineWith != nullptr && !combineWith->isNull()) {
-        treeCombination = nodeOptions.combineWith;
+      // An own combineWith, even undefined (null), replaces the inherited one, as an object spread does
+      if (const JsonValue* combineWith = query.find("combineWith"); combineWith != nullptr) {
+        treeCombination = combineWith->isNull() ? std::nullopt : std::optional<Combination>(nodeOptions.combineWith);
       }
       const JsonValue* queries = query.find("queries");
       if (queries == nullptr || !queries->isArray()) {
